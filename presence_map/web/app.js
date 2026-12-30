@@ -1,0 +1,922 @@
+import * as G from "./geometry.js";
+import { format, parse } from "./units.js";
+
+const COLORS = ["#0f8a5f", "#d9622b", "#2f6fd0", "#b8349a", "#a07c00", "#0a8fa3", "#c93545", "#6a58d6"];
+const PEOPLE = new Set(["person", "child", "unknown"]);
+const LISTS = ["rooms", "doors", "furniture", "zones", "sensors"];
+const $ = (id) => document.getElementById(id);
+const svg = $("map");
+
+const S = {
+  layout: null, floor: null, mode: "live", tool: "select", placing: null, selected: null, draft: null,
+  sensors: new Map(), live: new Map(), areas: [], floors: [], imperial: false, connected: false, error: null, socket: false,
+  view: { x: 0, y: 0, scale: 0.8 }, undo: [], redo: [], saving: false, unsaved: false, problem: null, shapes: "",
+};
+
+// --- small helpers ---------------------------------------------------------
+
+/** Text always goes in as text, so names from Home Assistant can never become markup. */
+function h(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "style") node.style.cssText = value;
+    else if (key in node && key !== "list") node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return node;
+}
+
+function s(tag, attrs = {}, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) if (value !== null && value !== undefined) node.setAttribute(key, value);
+  node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return node;
+}
+
+/** replaceChildren, minus the parts that do not apply right now. */
+const fill = (node, ...children) => node.replaceChildren(...children.flat().filter((c) => c || c === ""));
+
+const word = (type) => type.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
+const uid = () => Math.random().toString(36).slice(2, 10);
+const path = (points) => points.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+const show = (cm) => format(cm, S.imperial);
+const floor = () => S.layout.floors.find((f) => f.id === S.floor) || S.layout.floors[0];
+const emptyFloor = (name) => ({ id: uid(), name, rooms: [], doors: [], furniture: [], zones: [], sensors: [] });
+const item = (sel = S.selected) => sel && floor()[sel.kind]?.find((i) => i.id === sel.id);
+const px = (n) => n / S.view.scale;
+
+// --- changes, undo and saving ----------------------------------------------
+
+function remember() {
+  S.undo.push(JSON.stringify(S.layout.floors));
+  if (S.undo.length > 100) S.undo.shift();
+  S.redo = [];
+}
+
+function change(action) {
+  remember();
+  action();
+  changed();
+}
+
+function changed() {
+  S.unsaved = true;
+  render();
+  clearTimeout(changed.timer);
+  changed.timer = setTimeout(save, 500);
+}
+
+function step(from, to) {
+  if (!S[from].length) return;
+  S[to].push(JSON.stringify(S.layout.floors));
+  S.layout.floors = JSON.parse(S[from].pop());
+  if (!item()) S.selected = null;
+  changed();
+}
+
+async function save() {
+  if (S.saving || !S.unsaved || S.problem?.conflict) return;
+  S.saving = true;
+  S.unsaved = false;
+  try {
+    const response = await fetch("api/layout", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base: S.layout.revision, layout: S.layout }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 409) {
+      S.unsaved = true;
+      S.problem = { conflict: true, text: "This map was changed in another window. Your last changes here are not saved." };
+    } else if (!response.ok) {
+      throw new Error(body.error || `The server answered ${response.status}`);
+    } else {
+      S.layout.revision = body.revision;
+      S.problem = null;
+    }
+  } catch (error) {
+    S.unsaved = true;
+    S.problem = { text: `Not saved yet: ${error.message}. Trying again.` };
+    setTimeout(save, 4000);
+  }
+  S.saving = false;
+  renderStatus();
+  if (S.unsaved && !S.problem) save();
+}
+
+async function loadLayout() {
+  const response = await fetch("api/layout");
+  if (!response.ok) throw new Error("The map could not be loaded");
+  S.layout = await response.json();
+  Object.assign(S, { undo: [], redo: [], unsaved: false, problem: null, selected: null, draft: null });
+  if (!S.layout.floors.some((f) => f.id === S.floor)) S.floor = S.layout.floors[0].id;
+  seedFloors();
+}
+
+/** A brand new map starts with the floors Home Assistant already knows. */
+function seedFloors() {
+  if (!S.layout || S.layout.revision || S.unsaved || !S.floors.length) return;
+  const used = S.floors.filter((f) => S.areas.some((a) => a.floor === f.id));
+  if (!used.length || S.layout.floors.some((f) => LISTS.some((k) => f[k].length))) return;
+  S.layout.floors = used.sort((a, b) => (a.level ?? 0) - (b.level ?? 0)).map((f) => ({ ...emptyFloor(f.name), ha: f.id }));
+  S.floor = S.layout.floors[0].id;
+}
+
+// --- live connection -------------------------------------------------------
+
+function connect() {
+  const url = new URL("ws", location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(url);
+  ws.onopen = () => { S.socket = true; renderStatus(); };
+  ws.onclose = () => {
+    S.socket = false;
+    S.live.clear(); // old positions would look like people who are still there
+    if (S.layout) render();
+    setTimeout(connect, 2000);
+  };
+  ws.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    if (data.type === "sensors") {
+      Object.assign(S, { areas: data.areas, floors: data.floors, imperial: data.imperial, connected: data.connected, error: data.error });
+      S.sensors = new Map(data.sensors.map((x) => [x.id, x]));
+      S.live = new Map(data.connected ? data.live.map((x) => [x.id, x]) : []);
+      if (S.layout) { seedFloors(); render(); if (!fit.done) fit(); }
+    } else if (data.type === "live") {
+      for (const x of data.live) S.live.set(x.id, x);
+      if (S.layout) renderLive();
+    } else if (data.type === "layout" && data.revision > S.layout?.revision && !S.saving && !S.unsaved) {
+      loadLayout().then(render).catch(() => {});
+    }
+  };
+}
+
+// --- sensors ---------------------------------------------------------------
+
+const findPlaced = (id) => {
+  for (const f of S.layout.floors) {
+    const placed = f.sensors.find((x) => x.id === id);
+    if (placed) return { floor: f, placed };
+  }
+  return null;
+};
+
+function shapeOf(placed) {
+  const info = S.sensors.get(placed.id), live = S.live.get(placed.id);
+  const profile = info?.profile || placed.profile || { fov: 120, range: 600 };
+  const mount = placed.mount || (live?.mount === "ceiling" ? "ceiling" : "wall");
+  return {
+    fov: placed.fov || profile.fov,
+    range: placed.range || (live?.range > 0 ? live.range : profile.range),
+    halfWidth: profile.half_width, cone: live?.cone || 0, mount,
+    ceiling: mount === "ceiling" ? (!placed.range && profile.ceiling) || true : false,
+  };
+}
+
+function stateText(info, live) {
+  if (!live || !live.online) return "Offline";
+  const people = live.targets.filter((t) => PEOPLE.has(t.type)).length;
+  if (people) return people === 1 ? "1 person tracked" : `${people} people tracked`;
+  if (info.can_track_live && live.live_tracking === false) return "Live tracking is off";
+  if (live.present) return info.tracks ? "Someone there, position unknown" : "Someone there";
+  return "Clear";
+}
+
+function dotsOf(placed) {
+  const live = S.live.get(placed.id);
+  if (!live?.online) return [];
+  return live.targets.map((t) => ({ ...t, key: `${placed.id}/${t.id}`, color: placed.color, at: G.toMap(placed, t.f, t.r, live.angle) }));
+}
+
+// --- drawing the map -------------------------------------------------------
+
+const layers = {};
+const root = s("g");
+for (const name of ["grid", "rooms", "furniture", "zones", "coverage", "native", "walls", "doors", "names", "trails", "sensors", "dots", "handles"]) {
+  root.append((layers[name] = s("g")));
+}
+svg.append(root);
+
+function place() {
+  const v = S.view;
+  root.setAttribute("transform", `translate(${-v.x * v.scale} ${-v.y * v.scale}) scale(${v.scale})`);
+}
+
+function renderMap() {
+  const f = floor(), edit = S.mode === "edit";
+  svg.classList.toggle("edit", edit);
+  svg.classList.toggle("drawing", edit && S.tool !== "select");
+  place();
+  drawGrid();
+  const isSelected = (kind, id) => S.selected?.kind === kind && S.selected.id === id;
+  const mark = (kind, id) => `${edit ? " movable" : ""}${isSelected(kind, id) ? " selected" : ""}`;
+
+  layers.rooms.replaceChildren(...f.rooms.map((r) =>
+    s("polygon", { points: path(r.points), class: `room${mark("rooms", r.id)}`, "data-kind": "rooms", "data-id": r.id })));
+  layers.furniture.replaceChildren(...f.furniture.map((x) => s("g", { transform: `translate(${x.x} ${x.y}) rotate(${x.turn || 0})` },
+    s("rect", { x: -x.w / 2, y: -x.d / 2, width: x.w, height: x.d, rx: 5, class: `furniture${mark("furniture", x.id)}`, "stroke-width": px(1), "data-kind": "furniture", "data-id": x.id }),
+    text(x.name, [0, 0], 11, "name sub", -(x.turn || 0)))));
+  layers.zones.replaceChildren(...f.zones.map((z) =>
+    s("polygon", { points: path(z.points), class: `zone${mark("zones", z.id)}`, "data-kind": "zones", "data-id": z.id })));
+
+  const wallLines = G.walls(f.rooms, f.doors);
+  layers.walls.replaceChildren(...wallLines.map(([a, b]) =>
+    s("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: "wall", "stroke-width": Math.max(9, px(2.5)), "pointer-events": "none" })));
+  layers.doors.replaceChildren(...f.doors.flatMap((d) => {
+    const ends = G.doorEnds(d, f.rooms);
+    if (!ends) return [];
+    const line = { x1: ends[0][0], y1: ends[0][1], x2: ends[1][0], y2: ends[1][1] };
+    return [
+      s("line", { ...line, class: `door${isSelected("doors", d.id) ? " selected" : ""}`, "stroke-width": px(2), "stroke-dasharray": `${px(3)} ${px(3)}` }),
+      s("line", { ...line, stroke: "transparent", "stroke-width": Math.max(24, px(16)), class: edit ? "movable" : "", "data-kind": "doors", "data-id": d.id }),
+    ];
+  }));
+
+  const nameScale = (points, name) => {
+    const box = G.bounds(points);
+    return Math.max(9, Math.min(15, (box.w * S.view.scale) / Math.max(4, name.length * 0.62)));
+  };
+  layers.names.replaceChildren(
+    ...f.rooms.flatMap((r) => {
+      const at = G.labelPoint(r.points), size = nameScale(r.points, r.name);
+      return [text(r.name, at, size, "name"), edit && size > 11 && text(showArea(r.points), [at[0], at[1] + px(size + 3)], 11, "name sub")];
+    }).filter(Boolean),
+    ...f.zones.map((z) => text(z.name, G.labelPoint(z.points), 11, "name sub")));
+
+  const segments = wallLines;
+  layers.coverage.replaceChildren(...f.sensors.map((p) => {
+    const shape = shapeOf(p), angle = S.live.get(p.id)?.angle || 0;
+    return s("polygon", { points: path(G.coverage(p, shape, p.through ? [] : segments, angle)), class: "coverage", style: `--c:${p.color}`, "data-cover": p.id });
+  }));
+  layers.native.replaceChildren(...f.sensors.filter((p) => !p.hideZones).flatMap((p) => {
+    const live = S.live.get(p.id);
+    if (!live) return [];
+    const at = (q) => G.toMap(p, q[0], q[1], live.angle);
+    return live.zones.flatMap((z) => {
+      const lines = s("path", { d: z.edges.map(([a, b]) => `M${at(a).join(" ")}L${at(b).join(" ")}`).join(""), class: `native-edge ${z.kind}`, style: `--c:${p.color}` });
+      const fills = z.kind === "monitoring" ? [] : z.polys.map((q) => s("polygon", { points: path(q.map(at)), class: `native ${z.kind}${z.on ? " on" : ""}`, style: `--c:${p.color}` }));
+      const spot = z.polys.length && z.kind !== "monitoring" ? at(z.polys[0].reduce((m, q) => [m[0] + q[0] / z.polys[0].length, m[1] + q[1] / z.polys[0].length], [0, 0])) : null;
+      return [...fills, lines, spot && S.view.scale > 0.5 && text(z.name, spot, 10, "name sub")].filter(Boolean);
+    });
+  }));
+  layers.sensors.replaceChildren(...f.sensors.map((p) => {
+    const size = px(9);
+    const beak = p.mount === "ceiling" ? null : s("path", { d: `M${size * 0.9} ${-size * 0.6}L${size * 1.9} 0L${size * 0.9} ${size * 0.6}Z`, class: "sensor-beak" });
+    return s("g", { transform: `translate(${p.x} ${p.y}) rotate(${p.heading})`, style: `--c:${p.color}; cursor:pointer`, "data-kind": "sensors", "data-id": p.id },
+      s("circle", { r: size * 2, fill: "transparent" }), beak,
+      s("circle", { r: size, class: `sensor-mark${isSelected("sensors", p.id) ? " selected" : ""}`, "stroke-width": px(3) }),
+      s("title", {}, S.sensors.get(p.id)?.name || p.name));
+  }));
+  drawHandles();
+  S.shapes = liveShape();
+  renderLive(true);
+}
+
+function text(value, at, size, cls, turn = 0) {
+  return s("text", { transform: `translate(${at[0]} ${at[1]}) rotate(${turn}) scale(${px(1)})`, "font-size": size, dy: "0.35em", class: cls }, value || "");
+}
+
+function showArea(points) {
+  const m2 = G.area(points) / 10000;
+  return S.imperial ? `${Math.round(m2 * 10.7639)} sq ft` : `${m2.toFixed(1)} m²`;
+}
+
+function drawGrid() {
+  const { width, height } = svg.getBoundingClientRect(), v = S.view;
+  let gap = S.imperial ? 30.48 : 100;
+  while (gap * v.scale < 14) gap *= S.imperial && gap < 100 ? 10 : 5;
+  const lines = [];
+  for (let x = Math.ceil(v.x / gap) * gap; x < v.x + width / v.scale; x += gap) lines.push(`M${x} ${v.y}V${v.y + height / v.scale}`);
+  for (let y = Math.ceil(v.y / gap) * gap; y < v.y + height / v.scale; y += gap) lines.push(`M${v.x} ${y}H${v.x + width / v.scale}`);
+  layers.grid.replaceChildren(s("path", { d: lines.join(""), stroke: "var(--grid)", "stroke-width": px(1), fill: "none" }));
+}
+
+function drawHandles() {
+  const nodes = [], it = item(), kind = S.selected?.kind;
+  if (S.mode === "edit" && it && S.tool === "select") {
+    if (kind === "rooms" || kind === "zones") {
+      G.edges(it.points).forEach(([a, b], i) => {
+        const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        nodes.push(s("circle", { cx: mid[0], cy: mid[1], r: px(5), class: "handle mid", "data-handle": "mid", "data-index": i }));
+        nodes.push(measure(a, b));
+      });
+      it.points.forEach((p, i) => nodes.push(s("circle", { cx: p[0], cy: p[1], r: px(7), class: "handle", "stroke-width": px(2), "data-handle": "corner", "data-index": i })));
+    } else if (kind === "sensors") {
+      const [x, y] = [it.x + Math.cos(G.rad(it.heading)) * px(52), it.y + Math.sin(G.rad(it.heading)) * px(52)];
+      nodes.push(s("line", { x1: it.x, y1: it.y, x2: x, y2: y, stroke: "var(--accent)", "stroke-width": px(1.5), "pointer-events": "none" }));
+      nodes.push(s("circle", { cx: x, cy: y, r: px(8), class: "handle", "stroke-width": px(2), "data-handle": "turn" }));
+    } else if (kind === "furniture") {
+      const turn = G.rad(it.turn || 0), c = Math.cos(turn), n = Math.sin(turn);
+      const at = [it.x + (it.w / 2) * c - (it.d / 2) * n, it.y + (it.w / 2) * n + (it.d / 2) * c];
+      nodes.push(s("circle", { cx: at[0], cy: at[1], r: px(7), class: "handle", "stroke-width": px(2), "data-handle": "size" }));
+    }
+  }
+  const d = S.draft;
+  if (d) {
+    const points = d.box ? box(d.box[0], d.box[1]) : [...d.points, ...(d.hover ? [d.hover] : [])];
+    nodes.push(s(d.box ? "polygon" : "polyline", { points: path(points), class: "draft" }));
+    if (d.box) G.edges(points).slice(0, 2).forEach(([a, b]) => nodes.push(measure(a, b)));
+    else {
+      for (let i = 0; i + 1 < points.length; i++) nodes.push(measure(points[i], points[i + 1]));
+      d.points.forEach((p) => nodes.push(s("circle", { cx: p[0], cy: p[1], r: px(6), class: "handle", "stroke-width": px(2) })));
+    }
+  }
+  layers.handles.replaceChildren(...nodes);
+}
+
+function measure(a, b) {
+  const length = G.dist(a, b);
+  if (length * S.view.scale < 45) return s("g");
+  const node = text(show(length), [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - px(14)], 12, "measure");
+  node.setAttribute("stroke-width", 4);
+  return node;
+}
+
+const box = (a, b) => [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
+
+/** Everything about live values that changes shapes, not just dots. */
+const liveShape = () => JSON.stringify(floor().sensors.map((p) => {
+  const l = S.live.get(p.id);
+  return l && [l.mount, l.cone, l.range, l.angle, l.zones];
+}));
+
+const dotNodes = new Map(), trails = new Map();
+
+function renderLive(force = false) {
+  if (!force && liveShape() !== S.shapes) return renderMap();
+  const f = floor(), now = performance.now(), dots = f.sensors.flatMap(dotsOf), seen = new Set();
+  for (const d of dots) {
+    seen.add(d.key);
+    const person = PEOPLE.has(d.type);
+    let node = dotNodes.get(d.key);
+    if (!node) {
+      node = s("g", {}, s("circle"), s("text", { class: "name sub" }));
+      dotNodes.set(d.key, node);
+    }
+    if (!node.isConnected) layers.dots.append(node);
+    node.setAttribute("class", `dot${d.still ? " still" : ""}${person ? "" : " thing"}`);
+    node.style.cssText = `--c:${d.color}; transform: translate(${d.at[0].toFixed(1)}px, ${d.at[1].toFixed(1)}px)`;
+    node.firstChild.setAttribute("r", px(person ? 9 : 6));
+    node.firstChild.setAttribute("stroke-width", px(2.5));
+    node.lastChild.setAttribute("transform", `translate(0 ${px(20)}) scale(${px(1)})`);
+    node.lastChild.setAttribute("font-size", 11);
+    node.lastChild.textContent = person ? "" : word(d.type);
+    const trail = trails.get(d.key) || [];
+    const last = trail.at(-1);
+    if (!last || G.dist(last.at, d.at) > 4) trail.push({ at: d.at, time: now, color: d.color });
+    trails.set(d.key, trail);
+  }
+  for (const [key, node] of dotNodes) if (!seen.has(key)) { node.remove(); dotNodes.delete(key); trails.delete(key); }
+  drawTrails();
+
+  const arcs = [];
+  for (const p of f.sensors) {
+    const live = S.live.get(p.id), info = S.sensors.get(p.id);
+    const cover = layers.coverage.querySelector(`[data-cover="${CSS.escape(p.id)}"]`);
+    cover?.classList.toggle("glow", Boolean(live?.online && live.present && !live.targets.length));
+    cover?.classList.toggle("offline", !live?.online);
+    if (live?.online && live.present && live.distance > 0 && info && !info.tracks) {
+      const half = Math.min(80, shapeOf(p).fov / 2), points = [];
+      for (let a = -half; a <= half; a += 5) points.push(G.toMap(p, live.distance * Math.cos(G.rad(a)), live.distance * Math.sin(G.rad(a))));
+      arcs.push(s("polyline", { points: path(points), class: "arc", style: `--c:${p.color}` }));
+    }
+  }
+  layers.trails.append(...arcs);
+
+  const people = dots.filter((d) => PEOPLE.has(d.type)).map((d) => d.at);
+  const plain = f.sensors.filter((p) => { const l = S.live.get(p.id); return l?.online && l.present && !l.targets.length; })
+    .map((p) => G.toMap(p, 15, 0)); // just off its wall, so it counts for the room it looks into
+  const rooms = G.occupiedShapes(f.rooms, people, plain), zones = G.occupiedShapes(f.zones, people, []);
+  for (const node of layers.rooms.children) node.classList.toggle("on", rooms.has(node.dataset.id));
+  for (const node of layers.zones.children) node.classList.toggle("on", zones.has(node.dataset.id));
+  renderSidebarLive();
+  renderStatus();
+}
+
+function drawTrails() {
+  const now = performance.now(), lines = [];
+  for (const trail of trails.values()) {
+    while (trail.length > 1 && now - trail[0].time > 3000) trail.shift();
+    if (trail.length > 1) lines.push(s("polyline", { points: path(trail.map((t) => t.at)), class: "trail", style: `--c:${trail[0].color}`, "stroke-width": px(5) }));
+  }
+  layers.trails.replaceChildren(...lines);
+}
+
+// --- panels ----------------------------------------------------------------
+
+function render() {
+  renderFloors();
+  renderTools();
+  renderSidebar();
+  renderInspector();
+  renderMap();
+}
+
+function renderFloors() {
+  fill($("floors"),
+    ...S.layout.floors.map((f) => h("button", { className: f.id === floor().id ? "on" : "", onclick: () => go(f.id) }, f.name)),
+    S.mode === "edit" && h("button", { className: "quiet", onclick: () => change(() => {
+      const added = emptyFloor(`Floor ${S.layout.floors.length + 1}`);
+      S.layout.floors.push(added); S.floor = added.id; S.selected = null;
+    }) }, "+ Floor"));
+  $("mode-live").classList.toggle("on", S.mode === "live");
+  $("mode-edit").classList.toggle("on", S.mode === "edit");
+}
+
+function go(id) {
+  S.floor = id; S.selected = null; S.draft = null;
+  render(); fit();
+}
+
+const TOOLS = [["select", "Select"], ["room", "Room"], ["door", "Door"], ["furniture", "Furniture"], ["zone", "Zone"]];
+const HINTS = {
+  room: "Drag to draw a rectangular room, or click each corner and finish on the first one.",
+  zone: "Drag to draw a zone, or click each corner and finish on the first one.",
+  door: "Click a wall to put a door or opening in it.",
+  furniture: "Drag to draw a piece of furniture.",
+};
+
+function renderTools() {
+  $("tools").hidden = S.mode !== "edit";
+  $("tools").replaceChildren(
+    ...TOOLS.map(([id, name]) => h("button", { className: S.tool === id ? "on" : "", onclick: () => pickTool(id) }, name)),
+    h("button", { onclick: () => step("undo", "redo"), disabled: !S.undo.length }, "Undo"),
+    h("button", { onclick: () => step("redo", "undo"), disabled: !S.redo.length }, "Redo"));
+  let hint = "";
+  if (S.tool === "place") hint = `Click where ${S.sensors.get(S.placing)?.name || "the sensor"} is. It snaps to walls and corners.`;
+  else if (S.mode === "edit") hint = S.draft?.points?.length ? "Click the next corner. Click the first one or press Enter to finish, Esc to cancel." : HINTS[S.tool] || "";
+  else if (!floor().rooms.length) hint = "Nothing drawn on this floor yet. Press Edit to draw the first room.";
+  $("hint").textContent = hint;
+}
+
+function pickTool(id) {
+  S.tool = id; S.draft = null; S.placing = null;
+  if (id !== "select") S.selected = null;
+  render();
+}
+
+function setMode(mode) {
+  S.mode = mode; S.tool = "select"; S.draft = null; S.placing = null;
+  if (mode === "live" && S.selected?.kind !== "sensors") S.selected = null;
+  render();
+}
+
+function sensorRow(info) {
+  const found = findPlaced(info.id);
+  return h("button", {
+    className: "sensor-row", style: `--c:${found ? found.placed.color : "var(--muted)"}`, "data-sensor": info.id,
+    onclick: () => {
+      if (!found) { S.mode = "edit"; S.tool = "place"; S.placing = info.id; S.selected = null; S.draft = null; return render(); }
+      if (found.floor.id !== floor().id) go(found.floor.id);
+      S.selected = { kind: "sensors", id: info.id }; S.tool = "select"; render();
+    },
+  }, h("span", { className: "swatch" }), h("span", {}, info.name, h("small", {}, [info.label === info.name ? null : info.label, info.area].filter(Boolean).join(" · ")), h("small", { className: "live" })),
+  h("span", { className: "tag" }, found ? "" : "Place"));
+}
+
+function renderSidebar() {
+  const all = [...S.sensors.values()], main = all.filter((x) => x.product !== "presence"), other = all.filter((x) => x.product === "presence");
+  const open = $("sidebar").querySelector("details")?.open;
+  const known = new Set(S.sensors.keys());
+  const lost = S.connected ? S.layout.floors.flatMap((f) => f.sensors.filter((p) => !known.has(p.id)).map((p) => ({ p, f }))) : [];
+  fill($("sidebar"),
+    h("h2", {}, "Sensors"),
+    ...main.map(sensorRow),
+    !main.length && h("p", { className: "muted" }, S.connected ? "No position or presence sensors were found in Home Assistant." : "Waiting for Home Assistant."),
+    other.length && h("details", { open: open || other.some((x) => findPlaced(x.id)) }, h("summary", {}, `Other motion and occupancy sensors (${other.length})`), ...other.map(sensorRow)),
+    lost.length && h("h2", {}, "No longer in Home Assistant"),
+    ...lost.map(({ p, f }) => h("button", { className: "sensor-row", style: `--c:${p.color}`, onclick: () => { S.floor = f.id; S.selected = { kind: "sensors", id: p.id }; render(); } }, h("span", { className: "swatch" }), h("span", {}, p.name))),
+    S.mode === "edit" && h("h2", {}, "This floor"),
+    S.mode === "edit" && h("label", {}, h("span", {}, "Name"), h("input", { value: floor().name, maxLength: 40, onchange: (e) => change(() => { floor().name = e.target.value.trim() || "Floor"; }) })),
+    S.mode === "edit" && h("div", { className: "actions" },
+      S.layout.floors.length > 1 && h("button", { className: "danger", onclick: () => change(() => {
+        S.layout.floors = S.layout.floors.filter((f) => f.id !== floor().id); S.floor = S.layout.floors[0].id; S.selected = null;
+      }) }, "Delete floor"),
+      h("button", { onclick: download }, "Download map"),
+      h("button", { onclick: upload }, "Load map")));
+  renderSidebarLive();
+}
+
+function renderSidebarLive() {
+  for (const row of $("sidebar").querySelectorAll("[data-sensor]")) {
+    const info = S.sensors.get(row.dataset.sensor), live = S.live.get(row.dataset.sensor);
+    if (!info) continue;
+    row.querySelector(".live").textContent = stateText(info, live);
+    row.querySelector(".swatch").classList.toggle("on", Boolean(live?.online && live.present));
+  }
+  const readout = $("inspector").querySelector("[data-readout]");
+  if (readout) {
+    const live = S.live.get(readout.dataset.readout), info = S.sensors.get(readout.dataset.readout);
+    readout.replaceChildren(h("div", {}, info ? stateText(info, live) : "Not in Home Assistant"),
+      ...(live?.online ? live.targets : []).map((t) => h("div", { className: "muted" },
+        `${PEOPLE.has(t.type) ? "Person" : word(t.type)}: ${show(Math.hypot(t.f, t.r))} away, ${show(Math.abs(t.r))} to its ${t.r * (item()?.mirror ? -1 : 1) < 0 ? "left" : "right"}${t.still ? ", still" : ""}`)));
+  }
+}
+
+function renderStatus() {
+  $("status").textContent = !S.socket ? "Reconnecting…" : !S.connected ? "" : S.saving || S.unsaved ? "Saving…" : "Live";
+  const banner = $("banner");
+  const problem = S.problem || (S.socket && !S.connected && S.error ? { text: `${S.error}. Positions will come back by themselves.` } : null);
+  banner.hidden = !problem;
+  if (problem && banner.dataset.text !== problem.text) {
+    banner.replaceChildren(problem.text, problem.conflict ? h("button", { onclick: () => loadLayout().then(render) }, "Load the other version") : "");
+  }
+  banner.dataset.text = problem?.text || "";
+}
+
+function lengthField(label, value, apply, placeholder = "") {
+  return h("label", {}, h("span", {}, label), h("input", {
+    value: value === null ? "" : show(value), placeholder,
+    onchange: (e) => {
+      const cm = e.target.value.trim() ? parse(e.target.value, S.imperial) : null;
+      if (cm === null ? placeholder && !e.target.value.trim() : cm > 0 && cm < 100000) change(() => apply(cm));
+      else renderInspector();
+    },
+  }));
+}
+
+const nameField = (it, areas) => h("label", {}, h("span", {}, "Name"), h("input", {
+  value: it.name, maxLength: 60, list: "area-names", onchange: (e) => change(() => { it.name = e.target.value.trim() || it.name; }),
+}), areas && h("datalist", { id: "area-names" }, ...S.areas.filter((a) => !floor().ha || a.floor === floor().ha).map((a) => h("option", { value: a.name }))));
+
+function check(label, value, apply) {
+  return h("label", { className: "check" }, h("input", { type: "checkbox", checked: value, onchange: (e) => change(() => apply(e.target.checked)) }), h("span", {}, label));
+}
+
+function angleField(label, value, apply) {
+  const live = (e) => { if (!angleField.busy) { remember(); angleField.busy = true; } apply(Number(e.target.value)); renderMap(); };
+  return h("label", {}, h("span", {}, label), h("input", { type: "range", min: 0, max: 359, value: Math.round((value + 360) % 360), oninput: live, onchange: (e) => { live(e); angleField.busy = false; changed(); } }));
+}
+
+function removeButton() {
+  return h("button", { className: "danger", onclick: removeSelected }, S.selected.kind === "sensors" ? "Take off the map" : "Delete");
+}
+
+function removeSelected() {
+  const { kind, id } = S.selected;
+  change(() => {
+    floor()[kind] = floor()[kind].filter((x) => x.id !== id);
+    if (kind === "rooms") floor().doors = floor().doors.filter((d) => d.room !== id);
+    S.selected = null;
+  });
+}
+
+function renderInspector() {
+  const it = item(), panel = $("inspector"), kind = S.selected?.kind;
+  panel.hidden = !it;
+  if (!it) return panel.replaceChildren();
+  const edit = S.mode === "edit";
+  const close = h("button", { onclick: () => { S.selected = null; render(); } }, "Close");
+  if (kind === "sensors") {
+    const info = S.sensors.get(it.id), live = S.live.get(it.id), shape = shapeOf(it);
+    fill(panel,
+      h("h2", {}, info?.name || it.name),
+      h("div", { className: "note", "data-readout": it.id }),
+      ...(info?.hints || []).map((t) => h("p", { className: "muted" }, t)),
+      info?.can_track_live && live?.live_tracking === false && h("button", { className: "primary", onclick: (e) => trackLive(it.id, e.target) }, "Turn on live tracking"),
+      ...(edit ? [
+        h("label", {}, h("span", {}, "Mounted on"), h("select", { onchange: (e) => change(() => { it.mount = e.target.value; }) },
+          ...[["wall", "Wall or corner"], ["ceiling", "Ceiling"]].map(([v, t]) => h("option", { value: v, selected: shape.mount === v }, t)))),
+        angleField("Direction", it.heading, (v) => { it.heading = G.norm(v); }),
+        h("div", { className: "pair" },
+          lengthField("Range", it.range || null, (cm) => { it.range = cm; }, show(shape.range)),
+          shape.mount !== "ceiling" && h("label", {}, h("span", {}, "Width of view (°)"), h("input", { type: "number", min: 10, max: 180, value: it.fov || "", placeholder: shape.fov, onchange: (e) => change(() => { const v = Number(e.target.value); it.fov = v >= 10 && v <= 180 ? v : null; }) }))),
+        check("Walls block its view", !it.through, (v) => { it.through = !v; }),
+        info?.tracks && check("Swap left and right", Boolean(it.mirror), (v) => { it.mirror = v; }),
+        info?.tracks && h("p", { className: "muted" }, "To check left and right, walk to one side of the sensor. If the dot goes the other way, tick this."),
+        info?.tracks && check("Show the zones stored on the sensor", !it.hideZones, (v) => { it.hideZones = !v; }),
+      ] : []),
+      h("div", { className: "actions" }, close, edit && removeButton()));
+    renderSidebarLive();
+    return;
+  }
+  const fields = [];
+  if (kind === "rooms" || kind === "zones") {
+    fields.push(nameField(it, kind === "rooms"));
+    const b = G.bounds(it.points), square = it.points.length === 4 && it.points.every((p) => [b.x, b.x + b.w].some((x) => Math.abs(p[0] - x) < 0.5) && [b.y, b.y + b.h].some((y) => Math.abs(p[1] - y) < 0.5));
+    if (square) {
+      const stretch = (axis, from, size) => (cm) => { it.points = it.points.map((p) => p.map((v, i) => (i === axis ? from + ((v - from) * cm) / size : v))); };
+      fields.push(h("div", { className: "pair" }, lengthField("Across", b.w, stretch(0, b.x, b.w)), lengthField("Down", b.h, stretch(1, b.y, b.h))));
+    }
+    fields.push(h("p", { className: "muted" }, "Drag a corner to move it. Drag the small dot on a side to add a corner. Double-click a corner to remove it."));
+  } else if (kind === "doors") {
+    fields.push(lengthField("Width", it.width, (cm) => { it.width = cm; }));
+  } else {
+    fields.push(nameField(it), h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
+      angleField("Turn", it.turn || 0, (v) => { it.turn = v; }));
+  }
+  const title = { rooms: "Room", zones: "Zone", doors: "Door", furniture: "Furniture" }[kind];
+  panel.replaceChildren(h("h2", {}, title), ...fields, h("div", { className: "actions" }, close, removeButton()));
+}
+
+async function trackLive(id, button) {
+  button.disabled = true;
+  const response = await fetch("api/live_tracking", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, on: true }) }).catch(() => null);
+  if (response?.ok) return button.remove();
+  button.disabled = false;
+  button.after(h("p", { className: "note" }, (await response?.json().catch(() => null))?.error || "That did not work. Try again."));
+}
+
+function download() {
+  const link = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(S.layout, null, 1)], { type: "application/json" })), download: "presence-map.json" });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function upload() {
+  const input = h("input", { type: "file", accept: "application/json,.json", onchange: async () => {
+    try {
+      const data = JSON.parse(await input.files[0].text());
+      if (!Array.isArray(data.floors) || !data.floors.length || !data.floors.every((f) => LISTS.every((k) => Array.isArray(f[k])))) throw new Error();
+      change(() => { S.layout.floors = data.floors; S.floor = data.floors[0].id; S.selected = null; });
+      fit();
+    } catch {
+      S.problem = { text: "That file is not a Presence Map." };
+      renderStatus();
+    }
+  } });
+  input.click();
+}
+
+// --- pointer and keyboard --------------------------------------------------
+
+const toWorld = (e) => {
+  const r = svg.getBoundingClientRect();
+  return [S.view.x + (e.clientX - r.left) / S.view.scale, S.view.y + (e.clientY - r.top) / S.view.scale];
+};
+
+/** Line up with nearby corners first, then with the grid. Hold Alt for neither. */
+function snap(p, free, skip = null, from = null) {
+  if (free) return p;
+  const reach = px(10), corners = floor().rooms.flatMap((r) => (r.id === skip ? [] : r.points));
+  const near = corners.find((c) => G.dist(c, p) < reach);
+  if (near) return [...near];
+  const gap = S.imperial ? 7.62 : 10;
+  const line = (axis) => {
+    if (from && Math.abs(p[axis] - from[axis]) < reach) return from[axis];
+    const c = corners.find((q) => Math.abs(q[axis] - p[axis]) < reach * 0.7);
+    return c ? c[axis] : Math.round(p[axis] / gap) * gap;
+  };
+  return [line(0), line(1)];
+}
+
+const pointers = new Map();
+let drag = null, pinch = null;
+
+svg.addEventListener("pointerdown", (e) => {
+  svg.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pointers.size === 2) {
+    drag = null;
+    if (S.draft?.box) S.draft = null;
+    const [a, b] = [...pointers.values()];
+    pinch = { size: G.dist(a, b), scale: S.view.scale };
+    return;
+  }
+  if (pointers.size > 2) return;
+  const at = toWorld(e), hit = e.target.closest?.("[data-handle],[data-kind]")?.dataset || {};
+  const start = { at, client: [e.clientX, e.clientY], view: { ...S.view }, moved: false };
+  if (e.button === 1 || S.mode === "live") {
+    drag = { ...start, type: "pan", pick: hit.kind === "sensors" ? { kind: "sensors", id: hit.id } : null };
+  } else if (e.button !== 0) {
+    drag = null;
+  } else if (S.tool === "room" || S.tool === "zone" || S.tool === "furniture") {
+    drag = { ...start, type: "draw", from: snap(at, e.altKey, null, S.draft?.points?.at(-1)) };
+  } else if (S.tool === "door" || S.tool === "place") {
+    drag = { ...start, type: S.tool };
+  } else if (hit.handle) {
+    drag = { ...start, type: hit.handle, index: Number(hit.index), original: JSON.parse(JSON.stringify(item())) };
+  } else if (hit.kind) {
+    S.selected = { kind: hit.kind, id: hit.id };
+    drag = { ...start, type: "move", original: JSON.parse(JSON.stringify(item())) };
+    render();
+  } else {
+    drag = { ...start, type: "pan", pick: null };
+  }
+  svg.focus({ preventScroll: true });
+});
+
+svg.addEventListener("pointermove", (e) => {
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinch && pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    return zoom((pinch.scale * G.dist(a, b)) / pinch.size / S.view.scale, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+  }
+  const at = toWorld(e);
+  if (!drag) {
+    if (S.draft?.points?.length) { S.draft.hover = snap(at, e.altKey, null, S.draft.points.at(-1)); drawHandles(); }
+    return;
+  }
+  if (!drag.moved && G.dist(drag.client, [e.clientX, e.clientY]) < 5) return;
+  const first = !drag.moved;
+  drag.moved = true;
+  const it = item();
+  if (drag.type === "pan") {
+    S.view.x = drag.view.x - (e.clientX - drag.client[0]) / S.view.scale;
+    S.view.y = drag.view.y - (e.clientY - drag.client[1]) / S.view.scale;
+    place(); drawGrid();
+    return;
+  }
+  if (drag.type === "draw") {
+    if (S.draft?.points?.length) { S.draft.hover = snap(at, e.altKey, null, S.draft.points.at(-1)); }
+    else S.draft = { box: [drag.from, snap(at, e.altKey)] };
+    return drawHandles();
+  }
+  if (!it || drag.type === "door" || drag.type === "place") return;
+  if (first) remember();
+  const kind = S.selected.kind, o = drag.original, dx = at[0] - drag.at[0], dy = at[1] - drag.at[1];
+  if (drag.type === "move") {
+    if (kind === "sensors") {
+      const hold = !e.altKey && G.snapSensor([o.x + dx, o.y + dy], floor().rooms, px(18));
+      if (hold && it.mount !== "ceiling") Object.assign(it, { x: hold.x, y: hold.y, heading: hold.heading });
+      else Object.assign(it, { x: o.x + dx, y: o.y + dy });
+    } else if (kind === "furniture") {
+      const p = snap([o.x + dx - o.w / 2, o.y + dy - o.d / 2], e.altKey);
+      Object.assign(it, { x: p[0] + o.w / 2, y: p[1] + o.d / 2 });
+    } else if (kind === "doors") {
+      const wall = G.nearestWall(at, floor().rooms);
+      if (wall) Object.assign(it, { room: wall.room.id, seg: wall.seg, t: wall.t });
+    } else {
+      // Snap one corner and carry the rest along, so the shape stays the same
+      const lead = o.points.reduce((m, p) => (G.dist(p, drag.at) < G.dist(m, drag.at) ? p : m));
+      const p = snap([lead[0] + dx, lead[1] + dy], e.altKey, it.id);
+      it.points = o.points.map((q) => [q[0] + p[0] - lead[0], q[1] + p[1] - lead[1]]);
+    }
+  } else if (drag.type === "corner") {
+    const n = o.points.length;
+    it.points = o.points.map((p) => [...p]);
+    const p = snap(at, e.altKey, it.id, o.points[(drag.index + 1) % n]);
+    const b = G.bounds(o.points);
+    if (n === 4 && !e.shiftKey && o.points.every((q) => (q[0] === b.x || q[0] === b.x + b.w) && (q[1] === b.y || q[1] === b.y + b.h))) {
+      // A rectangle stays one; hold Shift to pull a single corner loose
+      const old = o.points[drag.index];
+      it.points = o.points.map((q) => [q[0] === old[0] ? p[0] : q[0], q[1] === old[1] ? p[1] : q[1]]);
+    } else it.points[drag.index] = p;
+  } else if (drag.type === "mid") {
+    it.points = o.points.map((p) => [...p]);
+    it.points.splice(drag.index + 1, 0, snap(at, e.altKey, it.id));
+    if (first && kind === "rooms") keepDoors(it, o);
+  } else if (drag.type === "turn") {
+    const deg = (Math.atan2(at[1] - it.y, at[0] - it.x) * 180) / Math.PI;
+    it.heading = G.norm(e.altKey ? deg : Math.round(deg / 5) * 5);
+  } else if (drag.type === "size") {
+    const turn = G.rad(-(o.turn || 0)), rx = at[0] - o.x, ry = at[1] - o.y;
+    const w = Math.max(10, o.w / 2 + rx * Math.cos(turn) - ry * Math.sin(turn)), d = Math.max(10, o.d / 2 + rx * Math.sin(turn) + ry * Math.cos(turn));
+    const c = Math.cos(-turn), n = Math.sin(-turn), sx = (w - o.w) / 2, sy = (d - o.d) / 2;
+    Object.assign(it, { w, d, x: o.x + sx * c - sy * n, y: o.y + sx * n + sy * c });
+  }
+  renderMap();
+});
+
+/** Adding or removing a corner renumbers the walls, so put each door back on the wall it was on. */
+function keepDoors(room, before) {
+  for (const door of floor().doors.filter((d) => d.room === room.id)) {
+    const ends = G.doorEnds(door, [before]);
+    const middle = ends && [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2];
+    const wall = middle && G.nearestWall(middle, [room]);
+    if (wall) Object.assign(door, { seg: wall.seg, t: wall.t });
+  }
+}
+
+function pointerEnd(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
+  const d = drag;
+  drag = null;
+  if (!d || e.type === "pointercancel") { if (d?.moved && !["pan", "draw"].includes(d.type)) changed(); return; }
+  const at = toWorld(e);
+  if (d.type === "pan") {
+    if (d.moved) return renderMap();
+    S.selected = d.pick;
+    render();
+  } else if (d.type === "draw") {
+    if (d.moved && S.draft?.box) return finishBox();
+    if (S.tool === "furniture") return;
+    const p = d.from, points = S.draft?.points || [];
+    if (points.length >= 3 && G.dist(points[0], p) < px(12)) return finishShape(points);
+    if (points.length && G.dist(points.at(-1), p) < 1) return;
+    S.draft = { points: [...points, p] };
+    renderTools(); drawHandles();
+  } else if (d.type === "door") {
+    const wall = G.nearestWall(at, floor().rooms);
+    if (wall && wall.away < px(20)) add("doors", { room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.min(80, G.dist(...wall.edge)) }, true);
+  } else if (d.type === "place") {
+    placeSensor(at, e.altKey);
+  } else if (d.moved) changed();
+}
+svg.addEventListener("pointerup", pointerEnd);
+svg.addEventListener("pointercancel", pointerEnd);
+
+svg.addEventListener("dblclick", (e) => {
+  const hit = e.target.dataset;
+  const it = item();
+  if (hit?.handle !== "corner" || it.points.length <= 3) return;
+  change(() => {
+    const before = JSON.parse(JSON.stringify(it));
+    it.points.splice(Number(hit.index), 1);
+    if (S.selected.kind === "rooms") keepDoors(it, before);
+  });
+});
+
+function finishBox() {
+  const [a, b] = S.draft.box, x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]), w = Math.abs(a[0] - b[0]), d = Math.abs(a[1] - b[1]);
+  S.draft = null;
+  if (w < 20 || d < 20) return render();
+  if (S.tool === "furniture") return add("furniture", { name: "Furniture", x: x + w / 2, y: y + d / 2, w, d, turn: 0 });
+  finishShape(box([x, y], [x + w, y + d]));
+}
+
+function finishShape(points) {
+  S.draft = null;
+  if (points.length < 3 || G.area(points) < 400) return render();
+  const kind = S.tool === "zone" ? "zones" : "rooms";
+  const count = floor()[kind].length + 1;
+  add(kind, { name: `${kind === "zones" ? "Zone" : "Room"} ${count}`, points });
+}
+
+function add(kind, data, keepTool = false) {
+  const id = uid();
+  change(() => {
+    floor()[kind].push({ id, ...data });
+    S.selected = { kind, id };
+    if (!keepTool) S.tool = "select";
+  });
+  if (!keepTool) { const field = $("inspector").querySelector("input"); field?.focus(); field?.select(); }
+}
+
+function placeSensor(at, free) {
+  const info = S.sensors.get(S.placing);
+  if (!info || findPlaced(info.id)) return pickTool("select");
+  const used = S.layout.floors.flatMap((f) => f.sensors.map((p) => p.color));
+  const color = COLORS.find((c) => !used.includes(c)) || COLORS[used.length % COLORS.length];
+  const ceiling = S.live.get(info.id)?.mount === "ceiling";
+  const hold = !free && !ceiling && G.snapSensor(at, floor().rooms, Math.max(px(24), 40));
+  change(() => {
+    floor().sensors.push({ id: info.id, name: info.name, profile: info.profile, x: hold ? hold.x : at[0], y: hold ? hold.y : at[1], heading: hold ? hold.heading : 90, color, ...(ceiling ? { mount: "ceiling" } : {}) });
+    S.selected = { kind: "sensors", id: info.id }; S.tool = "select"; S.placing = null;
+  });
+}
+
+function zoom(factor, clientX, clientY) {
+  const r = svg.getBoundingClientRect(), x = clientX - r.left, y = clientY - r.top;
+  const scale = Math.max(0.05, Math.min(6, S.view.scale * factor));
+  S.view = { x: S.view.x + x / S.view.scale - x / scale, y: S.view.y + y / S.view.scale - y / scale, scale };
+  renderMap();
+}
+
+svg.addEventListener("wheel", (e) => { e.preventDefault(); zoom(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX, e.clientY); }, { passive: false });
+
+function fit() {
+  fit.done = true;
+  const f = floor(), r = svg.getBoundingClientRect();
+  const b = G.bounds([...f.rooms, ...f.zones].flatMap((x) => x.points).concat(f.sensors.map((p) => [p.x, p.y]))) || { x: 0, y: 0, w: 1000, h: 700 };
+  const scale = Math.max(0.05, Math.min(2.5, (r.width - 80) / Math.max(200, b.w), (r.height - 130) / Math.max(200, b.h)));
+  S.view = { scale, x: b.x + b.w / 2 - r.width / 2 / scale, y: b.y + b.h / 2 - (r.height / 2 + 15) / scale };
+  renderMap();
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, select, textarea") || !S.layout) return;
+  const key = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && key === "z" && S.mode === "edit") { e.preventDefault(); return e.shiftKey ? step("redo", "undo") : step("undo", "redo"); }
+  if ((e.ctrlKey || e.metaKey) && key === "y" && S.mode === "edit") { e.preventDefault(); return step("redo", "undo"); }
+  if (e.key === "Escape") {
+    if (S.draft) { S.draft = null; return render(); }
+    S.selected = null;
+    return pickTool("select");
+  }
+  if (S.mode !== "edit") return;
+  if (e.key === "Enter" && S.draft?.points?.length >= 3) return finishShape(S.draft.points);
+  if (e.key === "Backspace" && S.draft?.points) {
+    e.preventDefault();
+    S.draft.points.pop();
+    if (!S.draft.points.length) S.draft = null;
+    return render();
+  }
+  const it = item();
+  if (!it) return;
+  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); return removeSelected(); }
+  const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (move && S.selected.kind !== "doors") {
+    e.preventDefault();
+    const by = (e.shiftKey ? 10 : 1) * (S.imperial ? 2.54 : 1);
+    change(() => {
+      if (it.points) it.points = it.points.map((p) => [p[0] + move[0] * by, p[1] + move[1] * by]);
+      else { it.x += move[0] * by; it.y += move[1] * by; }
+    });
+  }
+});
+
+$("mode-live").onclick = () => setMode("live");
+$("mode-edit").onclick = () => setMode("edit");
+$("view-buttons").onclick = (e) => {
+  const r = svg.getBoundingClientRect(), what = e.target.dataset.view;
+  if (what === "fit") fit();
+  else if (what) zoom(what === "in" ? 1.3 : 1 / 1.3, r.left + r.width / 2, r.top + r.height / 2);
+};
+new ResizeObserver(() => S.layout && renderMap()).observe(svg);
+addEventListener("beforeunload", (e) => { if (S.unsaved || S.saving) e.preventDefault(); });
+
+loadLayout().then(() => { render(); if (S.sensors.size || floor().rooms.length) fit(); else { S.view = { x: -50, y: -100, scale: 0.8 }; renderMap(); } connect(); })
+  .catch((error) => { S.problem = { text: `${error.message}. Reload the page to try again.` }; renderStatus(); });

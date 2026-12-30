@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Presence Map</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="web/style.css">
+</head>
+<body>
+<header>
+  <nav id="floors" aria-label="Floors"></nav>
+  <div class="spacer"></div>
+  <span id="status" role="status"></span>
+  <div class="segmented" role="group" aria-label="Mode">
+    <button id="mode-live">Live</button><button id="mode-edit">Edit</button>
+  </div>
+</header>
+<div id="banner" hidden></div>
+<main>
+  <aside id="sidebar"></aside>
+  <section id="stage">
+    <div id="tools" role="toolbar" aria-label="Drawing tools"></div>
+    <svg id="map" tabindex="0" aria-label="House map"></svg>
+    <p id="hint"></p>
+    <div id="view-buttons">
+      <button data-view="in" aria-label="Zoom in">+</button>
+      <button data-view="out" aria-label="Zoom out">−</button>
+      <button data-view="fit">Fit</button>
+    </div>
+  </section>
+  <aside id="inspector" hidden></aside>
+</main>
+<script type="module" src="web/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+# Presence Map
+
+One map of the whole house in the Home Assistant sidebar, with every presence sensor on it.
+
+- Draw floors, rooms, doors, furniture and zones.
+- Place any sensor. It snaps to walls and corners, and its view stops at walls and passes through doors.
+- Watch tracked people move. Rooms and zones light up while someone is in them.
+- Zones stored on an Everything Presence Pro or Lite, or on an FP400, are drawn where they really are.
+
+| Sensor | On the map |
+|---|---|
+| Everything Presence Pro, Lite | Live dots, its zones, its range setting |
+| Aqara FP400 with the Aqara FP400 (Matter) integration | Live dots, its zones and regions, its mounting |
+| Aqara FP400 on Zigbee2MQTT | Live dots, if its `targets_xy` or `targets` entity is enabled (not tested on a real one) |
+| Anything with `target_1_x` and `target_1_y` sensors | Live dots |
+| Aqara FP300, Everything Presence One, other motion and occupancy sensors | Its area lights up; these report no position |
+
+## Install
+
+1. In Home Assistant go to Settings > Apps > Install app, open the menu at the top right and choose Repositories.
+2. Add `https://github.com/mstrkingdom/Unified-Presence-Map`.
+3. Open Presence Map in the list, press Install, then Start, and turn on Show in sidebar.
+
+Updates then show up in Home Assistant like for any other app. Home Assistant can only read the repository while it is public.
+Without that, copy the `presence_map` folder into the `local_apps` folder (`addons` on older versions) and choose
+Check for updates in the same menu.
+
+## What it changes in Home Assistant
+
+Nothing by itself. The one thing it can switch is an FP400's Live tracking, and only when you press that button.
+It does not write zones to sensors, and zones drawn on the map do not become Home Assistant entities yet.
+The map is stored in the app's own data, so Home Assistant backups include it.
+
+## Development
+
+    pip install aiohttp pytest
+    python -m pytest tests && node --test tests/*.mjs
+
+    python tests/fake_ha.py 8123
+    cd presence_map && HA_WS_URL=ws://127.0.0.1:8123/ws HA_TOKEN=secret DATA_DIR=/tmp/map python -m app.server

@@ -1,0 +1,67 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as G from "../presence_map/web/geometry.js";
+import { format, parse } from "../presence_map/web/units.js";
+
+const near = (a, b, by = 0.01) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < by, `${a} is not ${b}`));
+const room = (id, x, y, w, h) => ({ id, points: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] });
+
+test("a sensor looking down the map has its right hand on the left of the map", () => {
+  near(G.toMap({ x: 0, y: 0, heading: 90 }, 100, 0), [0, 100]);
+  near(G.toMap({ x: 0, y: 0, heading: 90 }, 100, 30), [-30, 100]);
+  near(G.toMap({ x: 0, y: 0, heading: 90, mirror: true }, 100, 30), [30, 100]);
+  near(G.toMap({ x: 5, y: 5, heading: 0 }, 100, 30), [105, 35]);
+});
+
+test("sensors snap flat to walls and diagonally into corners, looking inwards", () => {
+  const r = room("a", 0, 0, 400, 300);
+  assert.deepEqual(G.snapSensor([200, 8], [r], 20), { x: 200, y: 0, heading: 90, corner: false });
+  assert.equal(G.snapSensor([200, 292], [r], 20).heading, -90);
+  const c = G.snapSensor([5, 6], [r], 20);
+  assert.ok(c.corner && Math.abs(c.heading - 45) < 0.01);
+  assert.equal(G.snapSensor([200, 150], [r], 20), null);
+  // On a shared wall the pointer's own room decides which way it looks
+  const other = room("b", 400, 0, 400, 300);
+  assert.equal(Math.abs(G.snapSensor([392, 150], [r, other], 20).heading), 180);
+  assert.equal(Math.abs(G.snapSensor([408, 150], [r, other], 20).heading), 0);
+});
+
+test("walls stop the view and doors let it through, also in the neighbour's wall", () => {
+  const rooms = [room("a", 0, 0, 400, 300), room("b", 400, 0, 400, 300)];
+  const place = { x: 0, y: 150, heading: 0 }, shape = { fov: 90, range: 700 };
+  const reach = (doors) => Math.max(...G.coverage(place, shape, G.walls(rooms, doors)).map((p) => p[0]));
+  assert.ok(Math.abs(reach([]) - 400) < 0.5);
+  assert.ok(reach([{ room: "a", seg: 1, t: 0.5, width: 80 }]) > 690);
+  assert.ok(Math.max(...G.coverage(place, shape, []).map((p) => p[0])) > 690);
+});
+
+test("coverage follows the range and the FP400's side limit", () => {
+  const place = { x: 0, y: 0, heading: 0 };
+  const wide = G.coverage(place, { fov: 120, range: 1000, halfWidth: 400 }, []);
+  assert.ok(Math.max(...wide.map((p) => Math.abs(p[1]))) < 412);
+  const top = G.bounds(G.coverage(place, { fov: 120, range: 1000, ceiling: { depth: 600, width: 500 } }, []));
+  near([top.w, top.h], [600, 500], 15);
+});
+
+test("a door keeps to its wall", () => {
+  const ends = G.doorEnds({ room: "a", seg: 0, t: 0, width: 80 }, [room("a", 0, 0, 400, 300)]);
+  assert.deepEqual(ends, [[0, 0], [80, 0]]);
+});
+
+test("rooms light up for dots and for sensors without dots", () => {
+  const rooms = [room("a", 0, 0, 100, 100), room("b", 100, 0, 100, 100), room("c", 200, 0, 100, 100)];
+  assert.deepEqual([...G.occupiedShapes(rooms, [[50, 50]], [[150, 50]])], ["a", "b"]);
+});
+
+test("the name of an L-shaped room sits inside it", () => {
+  const ell = [[0, 0], [600, 0], [600, 100], [100, 100], [100, 600], [0, 600]];
+  assert.ok(G.inside(G.labelPoint(ell), ell));
+});
+
+test("lengths read the way people write them", () => {
+  near([parse("12' 6\"", true), parse("12′ 6″", true), parse("12.5", true), parse("12ft 6in", true)], [381, 381, 381, 381]);
+  near([parse("3.2", false), parse("3,2 m", true), parse("40 in", false)], [320, 320, 101.6]);
+  assert.equal(parse("wide", true), null);
+  assert.equal(format(381, true), "12′ 6″");
+  assert.equal(format(320, false), "3.20 m");
+});
