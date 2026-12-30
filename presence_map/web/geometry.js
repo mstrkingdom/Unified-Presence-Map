@@ -6,6 +6,9 @@ export const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 export const norm = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180;
 export const edges = (points) => points.map((p, i) => [p, points[(i + 1) % points.length]]);
 
+/** The sides of a room, or the one line of a loose wall. */
+export const sides = (item) => (item.points.length === 2 ? [item.points] : edges(item.points));
+
 /** Sensor frame (f = straight out, r = to its right hand) to the map. */
 export function toMap(place, f, r, angle = 0) {
   const h = rad(place.heading + angle);
@@ -53,7 +56,7 @@ export function nearest(point, [a, b]) {
 export function nearestWall(point, rooms) {
   let best = null;
   for (const room of rooms) {
-    edges(room.points).forEach((edge, seg) => {
+    sides(room).forEach((edge, seg) => {
       const hit = nearest(point, edge);
       if (!best || hit.away < best.away) best = { ...hit, room, seg, edge };
     });
@@ -63,7 +66,7 @@ export function nearestWall(point, rooms) {
 
 /** Direction pointing into the room, square to one of its walls. */
 export function inward(room, seg) {
-  const [a, b] = edges(room.points)[seg];
+  const [a, b] = sides(room)[seg];
   const along = Math.atan2(b[1] - a[1], b[0] - a[0]);
   const middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
   const left = along + Math.PI / 2;
@@ -78,6 +81,11 @@ export function snapSensor(point, rooms, reach) {
   const wall = nearestWall(point, home.length ? home : rooms);
   if (!wall || wall.away > reach) return null;
   const { room, seg, edge } = wall;
+  if (room.points.length === 2) {
+    // A loose wall has no inside: look towards the side the pointer is on
+    const square = inward(room, seg), side = Math.cos(rad(square)) * (point[0] - wall.at[0]) + Math.sin(rad(square)) * (point[1] - wall.at[1]);
+    return { x: wall.at[0], y: wall.at[1], heading: side < 0 ? norm(square + 180) : square, corner: false };
+  }
   for (const [corner, other] of [[edge[0], (seg + room.points.length - 1) % room.points.length], [edge[1], (seg + 1) % room.points.length]]) {
     if (dist(wall.at, corner) <= reach) {
       const p = rad(inward(room, seg)), q = rad(inward(room, other));
@@ -90,7 +98,7 @@ export function snapSensor(point, rooms, reach) {
 
 export function doorEnds(door, rooms) {
   const room = rooms.find((r) => r.id === door.room);
-  const edge = room && edges(room.points)[door.seg];
+  const edge = room && sides(room)[door.seg];
   if (!edge) return null;
   const length = dist(...edge) || 1;
   const ux = (edge[1][0] - edge[0][0]) / length, uy = (edge[1][1] - edge[0][1]) / length;
@@ -102,10 +110,11 @@ export function doorEnds(door, rooms) {
 
 /** All walls with the door openings cut out. A door also opens the neighbour's half of a shared wall. */
 export function walls(rooms, doors) {
-  const gaps = doors.map((d) => doorEnds(d, rooms)).filter(Boolean);
+  // Glass is drawn in the wall but does not open it
+  const gaps = doors.filter((d) => d.kind !== "window").map((d) => doorEnds(d, rooms)).filter(Boolean);
   const result = [];
   for (const room of rooms) {
-    for (const [a, b] of edges(room.points)) {
+    for (const [a, b] of sides(room)) {
       const length = dist(a, b);
       if (length < 0.5) continue;
       const ux = (b[0] - a[0]) / length, uy = (b[1] - a[1]) / length;
@@ -115,7 +124,9 @@ export function walls(rooms, doors) {
         if (rel.every((q) => q[1] < 25)) cuts.push(rel.map((q) => q[0]).sort((m, n) => m - n));
       }
       let from = 0;
-      for (const [start, end] of [...cuts.sort((m, n) => m[0] - n[0]), [length, length]]) {
+      // Doors further along the same line belong to the next wall
+      const here = cuts.filter((c) => c[0] < length && c[1] > 0).sort((m, n) => m[0] - n[0]);
+      for (const [start, end] of [...here, [length, length]]) {
         if (start - from > 0.5) {
           const to = Math.min(start, length);
           result.push([[a[0] + ux * from, a[1] + uy * from], [a[0] + ux * to, a[1] + uy * to]]);
@@ -184,6 +195,35 @@ export function occupiedShapes(shapes, dots, plainSensors) {
     if (dots.some((d) => inside(d, shape.points)) || plainSensors.some((p) => inside(p, shape.points))) on.add(shape.id);
   }
   return on;
+}
+
+/**
+ * Every corner that has to move along when a wall moves, so rooms that share it stay joined and the wall stays straight.
+ * Returns the stretch of wall as [from, to] too.
+ */
+export function wallMates(items, edge) {
+  const length = dist(...edge), ux = (edge[1][0] - edge[0][0]) / length, uy = (edge[1][1] - edge[0][1]) / length;
+  const on = (p) => Math.abs((p[1] - edge[0][1]) * ux - (p[0] - edge[0][0]) * uy) < 1;
+  const at = (p) => (p[0] - edge[0][0]) * ux + (p[1] - edge[0][1]) * uy;
+  const spans = items.flatMap(sides).filter((e) => e.every(on)).map((e) => e.map(at).sort((m, n) => m - n));
+  let from = 0, to = length;
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [m, n] of spans) {
+      if (n > from + 1 && m < to - 1 && (m < from - 1 || n > to + 1)) { from = Math.min(from, m); to = Math.max(to, n); grew = true; }
+    }
+  }
+  const within = (p) => on(p) && at(p) > from - 1 && at(p) < to + 1;
+  // Only corners with a side along the wall: a room that merely touches its end would be pulled crooked
+  const corners = items.flatMap((item) => {
+    const moving = new Set();
+    sides(item).forEach((side, i) => {
+      if (!side.every(within)) return;
+      moving.add(i).add((i + 1) % item.points.length);
+    });
+    return [...moving].map((index) => ({ id: item.id, index }));
+  });
+  return { within, normal: [-uy, ux], corners };
 }
 
 export function bounds(points) {

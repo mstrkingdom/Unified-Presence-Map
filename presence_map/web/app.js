@@ -1,9 +1,10 @@
 import * as G from "./geometry.js";
+import { readSh3d, writeSh3d } from "./sh3d.js";
 import { format, parse } from "./units.js";
 
 const COLORS = ["#0f8a5f", "#d9622b", "#2f6fd0", "#b8349a", "#a07c00", "#0a8fa3", "#c93545", "#6a58d6"];
 const PEOPLE = new Set(["person", "child", "unknown"]);
-const LISTS = ["rooms", "doors", "furniture", "zones", "sensors"];
+const LISTS = ["rooms", "walls", "doors", "furniture", "zones", "sensors"];
 const $ = (id) => document.getElementById(id);
 const svg = $("map");
 
@@ -43,8 +44,10 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const path = (points) => points.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
 const show = (cm) => format(cm, S.imperial);
 const floor = () => S.layout.floors.find((f) => f.id === S.floor) || S.layout.floors[0];
-const emptyFloor = (name) => ({ id: uid(), name, rooms: [], doors: [], furniture: [], zones: [], sensors: [] });
+const emptyFloor = (name) => ({ id: uid(), name, rooms: [], walls: [], doors: [], furniture: [], zones: [], sensors: [] });
 const item = (sel = S.selected) => sel && floor()[sel.kind]?.find((i) => i.id === sel.id);
+/** Everything with a wall in it: rooms and loose walls. */
+const built = (f = floor()) => [...f.rooms, ...f.walls];
 const px = (n) => n / S.view.scale;
 
 // --- changes, undo and saving ----------------------------------------------
@@ -109,6 +112,7 @@ async function loadLayout() {
   const response = await fetch("api/layout");
   if (!response.ok) throw new Error("The map could not be loaded");
   S.layout = await response.json();
+  normalise();
   Object.assign(S, { undo: [], redo: [], unsaved: false, problem: null, selected: null, draft: null });
   if (!S.layout.floors.some((f) => f.id === S.floor)) S.floor = S.layout.floors[0].id;
   seedFloors();
@@ -220,17 +224,19 @@ function renderMap() {
   layers.zones.replaceChildren(...f.zones.map((z) =>
     s("polygon", { points: path(z.points), class: `zone${mark("zones", z.id)}`, "data-kind": "zones", "data-id": z.id })));
 
-  const wallLines = G.walls(f.rooms, f.doors);
+  const wallLines = G.walls(built(f), f.doors);
   layers.walls.replaceChildren(...wallLines.map(([a, b]) =>
-    s("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: "wall", "stroke-width": Math.max(9, px(2.5)), "pointer-events": "none" })));
+    s("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: "wall", "stroke-width": Math.max(9, px(2.5)), "pointer-events": "none" })),
+    ...f.walls.map((w) => s("line", { x1: w.points[0][0], y1: w.points[0][1], x2: w.points[1][0], y2: w.points[1][1], stroke: isSelected("walls", w.id) ? "" : "transparent", "stroke-width": Math.max(16, px(12)), class: mark("walls", w.id).trim(), "data-kind": "walls", "data-id": w.id })));
   layers.doors.replaceChildren(...f.doors.flatMap((d) => {
-    const ends = G.doorEnds(d, f.rooms);
+    const ends = G.doorEnds(d, built(f));
     if (!ends) return [];
     const line = { x1: ends[0][0], y1: ends[0][1], x2: ends[1][0], y2: ends[1][1] };
     return [
-      s("line", { ...line, class: `door${isSelected("doors", d.id) ? " selected" : ""}`, "stroke-width": px(2), "stroke-dasharray": `${px(3)} ${px(3)}` }),
+      d.kind === "window" && s("line", { ...line, class: "glass", "stroke-width": Math.max(5, px(1.5)) }),
+      d.kind !== "opening" || isSelected("doors", d.id) ? s("line", { ...line, class: `door${isSelected("doors", d.id) ? " selected" : ""}`, "stroke-width": px(d.kind === "window" ? 0 : 2), "stroke-dasharray": `${px(3)} ${px(3)}` }) : null,
       s("line", { ...line, stroke: "transparent", "stroke-width": Math.max(24, px(16)), class: edit ? "movable" : "", "data-kind": "doors", "data-id": d.id }),
-    ];
+    ].filter(Boolean);
   }));
 
   const nameScale = (points, name) => {
@@ -298,9 +304,13 @@ function drawHandles() {
     if (kind === "rooms" || kind === "zones") {
       G.edges(it.points).forEach(([a, b], i) => {
         const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-        nodes.push(s("circle", { cx: mid[0], cy: mid[1], r: px(5), class: "handle mid", "data-handle": "mid", "data-index": i }));
+        const turn = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+        nodes.push(s("rect", { x: -px(13), y: -px(5), width: px(26), height: px(10), rx: px(4), class: "handle mid", transform: `translate(${mid[0]} ${mid[1]}) rotate(${turn})`, "data-handle": "side", "data-index": i }));
         nodes.push(measure(a, b));
       });
+      it.points.forEach((p, i) => nodes.push(s("circle", { cx: p[0], cy: p[1], r: px(7), class: "handle", "stroke-width": px(2), "data-handle": "corner", "data-index": i })));
+    } else if (kind === "walls") {
+      nodes.push(measure(...it.points));
       it.points.forEach((p, i) => nodes.push(s("circle", { cx: p[0], cy: p[1], r: px(7), class: "handle", "stroke-width": px(2), "data-handle": "corner", "data-index": i })));
     } else if (kind === "sensors") {
       const [x, y] = [it.x + Math.cos(G.rad(it.heading)) * px(52), it.y + Math.sin(G.rad(it.heading)) * px(52)];
@@ -493,8 +503,13 @@ function renderSidebar() {
       S.layout.floors.length > 1 && h("button", { className: "danger", onclick: () => change(() => {
         S.layout.floors = S.layout.floors.filter((f) => f.id !== floor().id); S.floor = S.layout.floors[0].id; S.selected = null;
       }) }, "Delete floor"),
-      h("button", { onclick: download }, "Download map"),
-      h("button", { onclick: upload }, "Load map")));
+    ),
+    S.mode === "edit" && h("h2", {}, "Files"),
+    S.mode === "edit" && h("div", { className: "actions" },
+      h("button", { onclick: upload }, "Import floorplan"),
+      h("button", { onclick: () => download("sh3d") }, "Export to Sweet Home 3D"),
+      h("button", { onclick: () => download("json") }, "Back up map")),
+    S.mode === "edit" && h("p", { className: "muted" }, "Import reads Sweet Home 3D files (.sh3d) and map backups (.json)."));
   renderSidebarLive();
 }
 
@@ -517,7 +532,7 @@ function renderSidebarLive() {
 function renderStatus() {
   $("status").textContent = !S.socket ? "Reconnecting…" : !S.connected ? "" : S.saving || S.unsaved ? "Saving…" : "Live";
   const banner = $("banner");
-  const problem = S.problem || (S.socket && !S.connected && S.error ? { text: `${S.error}. Positions will come back by themselves.` } : null);
+  const problem = S.problem || (S.socket && !S.connected && S.error ? { text: `${S.error}. Positions will come back by themselves.` } : S.notice ? { text: S.notice } : null);
   banner.hidden = !problem;
   if (problem && banner.dataset.text !== problem.text) {
     banner.replaceChildren(problem.text, problem.conflict ? h("button", { onclick: () => loadLayout().then(render) }, "Load the other version") : "");
@@ -557,7 +572,7 @@ function removeSelected() {
   const { kind, id } = S.selected;
   change(() => {
     floor()[kind] = floor()[kind].filter((x) => x.id !== id);
-    if (kind === "rooms") floor().doors = floor().doors.filter((d) => d.room !== id);
+    if (kind === "rooms" || kind === "walls") floor().doors = floor().doors.filter((d) => d.room !== id);
     S.selected = null;
   });
 }
@@ -599,14 +614,18 @@ function renderInspector() {
       const stretch = (axis, from, size) => (cm) => { it.points = it.points.map((p) => p.map((v, i) => (i === axis ? from + ((v - from) * cm) / size : v))); };
       fields.push(h("div", { className: "pair" }, lengthField("Across", b.w, stretch(0, b.x, b.w)), lengthField("Down", b.h, stretch(1, b.y, b.h))));
     }
-    fields.push(h("p", { className: "muted" }, "Drag a corner to move it. Drag the small dot on a side to add a corner. Double-click a corner to remove it."));
+    fields.push(h("p", { className: "muted" }, "Drag the bar on a wall to move it; rooms that share the wall follow (hold Shift to move only this one). Drag a corner to move it. Double-click a bar to add a corner there, or a corner to remove it."));
+  } else if (kind === "walls") {
+    fields.push(h("p", { className: "muted" }, "Drag an end to move it."));
   } else if (kind === "doors") {
+    fields.push(h("label", {}, h("span", {}, "Kind"), h("select", { onchange: (e) => change(() => { it.kind = e.target.value; }) },
+      ...[["door", "Door"], ["opening", "Opening"], ["window", "Window"]].map(([v, t]) => h("option", { value: v, selected: (it.kind || "door") === v }, t)))));
     fields.push(lengthField("Width", it.width, (cm) => { it.width = cm; }));
   } else {
     fields.push(nameField(it), h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
       angleField("Turn", it.turn || 0, (v) => { it.turn = v; }));
   }
-  const title = { rooms: "Room", zones: "Zone", doors: "Door", furniture: "Furniture" }[kind];
+  const title = { rooms: "Room", zones: "Zone", walls: "Wall", doors: { window: "Window", opening: "Opening" }[it.kind] || "Door", furniture: "Furniture" }[kind];
   panel.replaceChildren(h("h2", {}, title), ...fields, h("div", { className: "actions" }, close, removeButton()));
 }
 
@@ -618,25 +637,61 @@ async function trackLive(id, button) {
   button.after(h("p", { className: "note" }, (await response?.json().catch(() => null))?.error || "That did not work. Try again."));
 }
 
-function download() {
-  const link = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(S.layout, null, 1)], { type: "application/json" })), download: "presence-map.json" });
+function download(kind) {
+  const file = kind === "sh3d" ? writeSh3d(S.layout.floors.filter((f) => built(f).length), "Presence Map") : new Blob([JSON.stringify(S.layout, null, 1)], { type: "application/json" });
+  const link = h("a", { href: URL.createObjectURL(file), download: `presence-map.${kind}` });
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 function upload() {
-  const input = h("input", { type: "file", accept: "application/json,.json", onchange: async () => {
+  const input = h("input", { type: "file", accept: ".sh3d,.json,application/json", onchange: async () => {
+    const file = input.files[0];
     try {
-      const data = JSON.parse(await input.files[0].text());
-      if (!Array.isArray(data.floors) || !data.floors.length || !data.floors.every((f) => LISTS.every((k) => Array.isArray(f[k])))) throw new Error();
-      change(() => { S.layout.floors = data.floors; S.floor = data.floors[0].id; S.selected = null; });
+      if (/\.json$/i.test(file.name)) loadBackup(await file.text());
+      else importPlan(await readSh3d(file, uid));
       fit();
-    } catch {
-      S.problem = { text: "That file is not a Presence Map." };
-      renderStatus();
+    } catch (error) {
+      notice(`${file.name} was not imported. ${error.message}`);
     }
   } });
   input.click();
+}
+
+function loadBackup(content) {
+  let data;
+  try { data = JSON.parse(content); } catch { data = null; }
+  if (!Array.isArray(data?.floors) || !data.floors.length || !data.floors.every((f) => LISTS.every((k) => k === "walls" || Array.isArray(f[k])))) throw new Error("It is not a map backup.");
+  change(() => { S.layout.floors = data.floors; normalise(); S.floor = data.floors[0].id; S.selected = null; });
+}
+
+/** Floors with the same name get the new plan and keep their sensors and zones; others are added. */
+function importPlan(floors) {
+  if (!floors.length) throw new Error("There are no walls or rooms in it.");
+  change(() => {
+    for (const plan of floors) {
+      let target = S.layout.floors.find((f) => f.name.trim().toLowerCase() === plan.name.trim().toLowerCase());
+      if (!target) S.layout.floors.push((target = emptyFloor(plan.name)));
+      const { name, ...parts } = plan;
+      Object.assign(target, parts);
+      if (plan === floors[0]) S.floor = target.id;
+    }
+    S.selected = null;
+  });
+  const rooms = floors.reduce((n, f) => n + f.rooms.length, 0);
+  notice(`Imported ${rooms} rooms on ${floors.length === 1 ? "1 floor" : `${floors.length} floors`}. Undo brings back what was there.`);
+}
+
+function notice(content) {
+  S.notice = content;
+  clearTimeout(notice.timer);
+  notice.timer = setTimeout(() => { S.notice = null; renderStatus(); }, 12000);
+  renderStatus();
+}
+
+/** Maps saved by version 0.1 have no loose walls. */
+function normalise() {
+  for (const f of S.layout.floors) f.walls ??= [];
 }
 
 // --- pointer and keyboard --------------------------------------------------
@@ -649,7 +704,7 @@ const toWorld = (e) => {
 /** Line up with nearby corners first, then with the grid. Hold Alt for neither. */
 function snap(p, free, skip = null, from = null) {
   if (free) return p;
-  const reach = px(10), corners = floor().rooms.flatMap((r) => (r.id === skip ? [] : r.points));
+  const reach = px(10), corners = built().flatMap((r) => (r.id === skip ? [] : r.points));
   const near = corners.find((c) => G.dist(c, p) < reach);
   if (near) return [...near];
   const gap = S.imperial ? 7.62 : 10;
@@ -728,14 +783,14 @@ svg.addEventListener("pointermove", (e) => {
   const kind = S.selected.kind, o = drag.original, dx = at[0] - drag.at[0], dy = at[1] - drag.at[1];
   if (drag.type === "move") {
     if (kind === "sensors") {
-      const hold = !e.altKey && G.snapSensor([o.x + dx, o.y + dy], floor().rooms, px(18));
+      const hold = !e.altKey && G.snapSensor([o.x + dx, o.y + dy], built(), px(18));
       if (hold && it.mount !== "ceiling") Object.assign(it, { x: hold.x, y: hold.y, heading: hold.heading });
       else Object.assign(it, { x: o.x + dx, y: o.y + dy });
     } else if (kind === "furniture") {
       const p = snap([o.x + dx - o.w / 2, o.y + dy - o.d / 2], e.altKey);
       Object.assign(it, { x: p[0] + o.w / 2, y: p[1] + o.d / 2 });
     } else if (kind === "doors") {
-      const wall = G.nearestWall(at, floor().rooms);
+      const wall = G.nearestWall(at, built());
       if (wall) Object.assign(it, { room: wall.room.id, seg: wall.seg, t: wall.t });
     } else {
       // Snap one corner and carry the rest along, so the shape stays the same
@@ -753,10 +808,18 @@ svg.addEventListener("pointermove", (e) => {
       const old = o.points[drag.index];
       it.points = o.points.map((q) => [q[0] === old[0] ? p[0] : q[0], q[1] === old[1] ? p[1] : q[1]]);
     } else it.points[drag.index] = p;
-  } else if (drag.type === "mid") {
-    it.points = o.points.map((p) => [...p]);
-    it.points.splice(drag.index + 1, 0, snap(at, e.altKey, it.id));
-    if (first && kind === "rooms") keepDoors(it, o);
+  } else if (drag.type === "side") {
+    // Move the whole wall square to itself, with every room and sensor on it. Shift moves only this room's side.
+    if (first) {
+      const alone = kind === "zones" || e.shiftKey, edge = G.edges(o.points)[drag.index];
+      const mates = G.wallMates(alone ? [o] : built(), edge);
+      drag.mates = { normal: mates.normal, start: edge[0], corners: mates.corners.map((c) => ({ ...c, from: [...(alone ? it : built().find((x) => x.id === c.id)).points[c.index]] })),
+        sensors: alone ? [] : floor().sensors.filter((p) => mates.within([p.x, p.y])).map((p) => ({ p, from: [p.x, p.y] })) };
+    }
+    const { normal: [nx, ny], start, corners, sensors } = drag.mates;
+    const goal = snap([start[0] + dx, start[1] + dy], e.altKey), by = (goal[0] - start[0]) * nx + (goal[1] - start[1]) * ny;
+    for (const c of corners) (c.id === it.id ? it : built().find((x) => x.id === c.id)).points[c.index] = [c.from[0] + nx * by, c.from[1] + ny * by];
+    for (const { p, from } of sensors) Object.assign(p, { x: from[0] + nx * by, y: from[1] + ny * by });
   } else if (drag.type === "turn") {
     const deg = (Math.atan2(at[1] - it.y, at[0] - it.x) * 180) / Math.PI;
     it.heading = G.norm(e.altKey ? deg : Math.round(deg / 5) * 5);
@@ -799,7 +862,7 @@ function pointerEnd(e) {
     S.draft = { points: [...points, p] };
     renderTools(); drawHandles();
   } else if (d.type === "door") {
-    const wall = G.nearestWall(at, floor().rooms);
+    const wall = G.nearestWall(at, built());
     if (wall && wall.away < px(20)) add("doors", { room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.min(80, G.dist(...wall.edge)) }, true);
   } else if (d.type === "place") {
     placeSensor(at, e.altKey);
@@ -811,10 +874,14 @@ svg.addEventListener("pointercancel", pointerEnd);
 svg.addEventListener("dblclick", (e) => {
   const hit = e.target.dataset;
   const it = item();
-  if (hit?.handle !== "corner" || it.points.length <= 3) return;
+  const index = Number(hit?.index), adding = hit?.handle === "side";
+  if (!adding && (hit?.handle !== "corner" || it.points.length <= 3)) return;
   change(() => {
     const before = JSON.parse(JSON.stringify(it));
-    it.points.splice(Number(hit.index), 1);
+    if (adding) {
+      const [a, b] = G.edges(it.points)[index];
+      it.points.splice(index + 1, 0, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+    } else it.points.splice(index, 1);
     if (S.selected.kind === "rooms") keepDoors(it, before);
   });
 });
@@ -851,7 +918,7 @@ function placeSensor(at, free) {
   const used = S.layout.floors.flatMap((f) => f.sensors.map((p) => p.color));
   const color = COLORS.find((c) => !used.includes(c)) || COLORS[used.length % COLORS.length];
   const ceiling = S.live.get(info.id)?.mount === "ceiling";
-  const hold = !free && !ceiling && G.snapSensor(at, floor().rooms, Math.max(px(24), 40));
+  const hold = !free && !ceiling && G.snapSensor(at, built(), Math.max(px(24), 40));
   change(() => {
     floor().sensors.push({ id: info.id, name: info.name, profile: info.profile, x: hold ? hold.x : at[0], y: hold ? hold.y : at[1], heading: hold ? hold.heading : 90, color, ...(ceiling ? { mount: "ceiling" } : {}) });
     S.selected = { kind: "sensors", id: info.id }; S.tool = "select"; S.placing = null;
@@ -870,7 +937,7 @@ svg.addEventListener("wheel", (e) => { e.preventDefault(); zoom(Math.exp(-e.delt
 function fit() {
   fit.done = true;
   const f = floor(), r = svg.getBoundingClientRect();
-  const b = G.bounds([...f.rooms, ...f.zones].flatMap((x) => x.points).concat(f.sensors.map((p) => [p.x, p.y]))) || { x: 0, y: 0, w: 1000, h: 700 };
+  const b = G.bounds([...built(f), ...f.zones].flatMap((x) => x.points).concat(f.sensors.map((p) => [p.x, p.y]))) || { x: 0, y: 0, w: 1000, h: 700 };
   const scale = Math.max(0.05, Math.min(2.5, (r.width - 80) / Math.max(200, b.w), (r.height - 130) / Math.max(200, b.h)));
   S.view = { scale, x: b.x + b.w / 2 - r.width / 2 / scale, y: b.y + b.h / 2 - (r.height / 2 + 15) / scale };
   renderMap();

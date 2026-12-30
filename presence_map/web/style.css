@@ -71,6 +71,7 @@ label.check > span { margin: 0; color: inherit; font-size: inherit; }
 .wall { stroke: var(--wall); stroke-linecap: round; }
 .furniture { fill: var(--furniture); stroke: var(--furniture-line); }
 .door { stroke: var(--muted); fill: none; }
+.glass { stroke: #8fc7dd; }
 .zone { fill: #7b5cc4; fill-opacity: .10; stroke: #7b5cc4; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
 .zone.on { fill-opacity: .34; }
 .selected { stroke: var(--accent) !important; stroke-width: 2.5px !important; vector-effect: non-scaling-stroke; }

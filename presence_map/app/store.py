@@ -7,9 +7,9 @@ import math
 import os
 from pathlib import Path
 
-EMPTY = {"revision": 0, "floors": [{"id": "floor1", "name": "Ground floor", "rooms": [], "doors": [],
+EMPTY = {"revision": 0, "floors": [{"id": "floor1", "name": "Ground floor", "rooms": [], "walls": [], "doors": [],
                                     "furniture": [], "zones": [], "sensors": []}]}
-LISTS = ("rooms", "doors", "furniture", "zones", "sensors")
+LISTS = ("rooms", "walls", "doors", "furniture", "zones", "sensors")
 
 
 class Conflict(Exception):
@@ -28,18 +28,20 @@ def check(layout: object) -> dict:
     for floor in layout["floors"]:
         if not isinstance(floor, dict) or not isinstance(floor.get("id"), str) or not isinstance(floor.get("name"), str):
             fail("A floor needs an id and a name")
+        floor.setdefault("walls", [])  # maps saved by 0.1 have none
         for key in LISTS:
             items = floor.get(key)
-            if not isinstance(items, list) or len(items) > 500:
+            if not isinstance(items, list) or len(items) > 2000:
                 fail(f"{key} is not a usable list")
             for item in items:
                 if not isinstance(item, dict) or not isinstance(item.get("id"), str):
                     fail(f"Something in {key} has no id")
                 numbers = [item.get(k) for k in ("x", "y")] if key in ("sensors", "furniture") else []
-                if key in ("rooms", "zones"):
+                if key in ("rooms", "zones", "walls"):
                     points = item.get("points")
-                    if not isinstance(points, list) or not 3 <= len(points) <= 200:
-                        fail("A room or zone needs at least 3 corners")
+                    least, most = (2, 2) if key == "walls" else (3, 500)
+                    if not isinstance(points, list) or not least <= len(points) <= most:
+                        fail("A wall needs 2 ends, and a room or zone at least 3 corners")
                     for point in points:
                         if not isinstance(point, list) or len(point) != 2:
                             fail("A corner needs two coordinates")

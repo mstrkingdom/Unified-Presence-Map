@@ -35,6 +35,13 @@ test("walls stop the view and doors let it through, also in the neighbour's wall
   assert.ok(Math.max(...G.coverage(place, shape, []).map((p) => p[0])) > 690);
 });
 
+test("doors elsewhere on the same line leave this wall's own doors open", () => {
+  const rooms = [room("a", 0, 0, 300, 200), room("b", 400, 0, 300, 200), room("c", 800, 0, 300, 200)];
+  const doors = rooms.map((r) => ({ room: r.id, seg: 0, t: 0.5, width: 80 }));
+  const top = G.walls(rooms, doors).filter(([a, b]) => a[1] === 0 && b[1] === 0);
+  assert.deepEqual(top.map(([a, b]) => [a[0], b[0]]), [[0, 110], [190, 300], [400, 510], [590, 700], [800, 910], [990, 1100]]);
+});
+
 test("coverage follows the range and the FP400's side limit", () => {
   const place = { x: 0, y: 0, heading: 0 };
   const wide = G.coverage(place, { fov: 120, range: 1000, halfWidth: 400 }, []);
