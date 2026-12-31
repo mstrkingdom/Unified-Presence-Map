@@ -108,12 +108,23 @@ export function doorEnds(door, rooms) {
   return [spot(at - half), spot(at + half)];
 }
 
-/** All walls with the door openings cut out. A door also opens the neighbour's half of a shared wall. */
+/** Half walls and railings stand on their own line: { points, height?, end? (height at the second point), rail? }. */
+export const isLow = (item) => item.points.length === 2 && Boolean(item.height || item.rail);
+
+/**
+ * All walls with the door openings cut out. A door also opens the neighbour's half of a shared wall.
+ * Half walls and railings stay whole, also where the wall they replace is open. A piece of half wall carries its `height`,
+ * unless it stands `under` something, like the bottom of a stair, so nothing can be seen over it.
+ */
 export function walls(rooms, doors) {
   // Glass is drawn in the wall but does not open it
   const gaps = doors.filter((d) => d.kind !== "window").map((d) => doorEnds(d, rooms)).filter(Boolean);
   const result = [];
   for (const room of rooms) {
+    if (isLow(room)) {
+      if (!room.rail) result.push(Object.assign(room.points.map((p) => [...p]), room.under ? {} : { height: Math.max(room.height, room.end || 0) }));
+      continue;
+    }
     for (const [a, b] of sides(room)) {
       const length = dist(a, b);
       if (length < 0.5) continue;
@@ -170,10 +181,16 @@ function beam(place, shape, segments, angle) {
     return a > -1e-9 && Math.hypot(r / A, v / B) <= a * (1 + 1e-9) + 1e-9;
   };
   /** How far along the floor a direction (degrees from the middle) goes before a wall or the sideways limit. */
+  // A half wall above the sensor hides everything behind it; a lower one only puts part of the floor in its shadow
+  const tall = segments.filter((w) => !w.height || w.height >= h), low = segments.filter((w) => w.height && w.height < h);
+  const shadows = (a) => low.flatMap((w) => {
+    const t = reachOf(x, y, Math.cos(rad(middle + a)), Math.sin(rad(middle + a)), Infinity, [w]);
+    return t < Infinity ? [[t, (t * h) / (h - w.height)]] : [];
+  });
   const free = (a) => {
     let limit = range;
     if (shape.halfWidth && !shape.cone && !ceiling) limit = Math.min(limit, shape.halfWidth / Math.max(1e-6, Math.abs(Math.sin(rad(a)))));
-    return reachOf(x, y, Math.cos(rad(middle + a)), Math.sin(rad(middle + a)), limit, segments);
+    return reachOf(x, y, Math.cos(rad(middle + a)), Math.sin(rad(middle + a)), limit, tall);
   };
   const at = (a, far) => [x + Math.cos(rad(middle + a)) * far, y + Math.sin(rad(middle + a)) * far];
   /** Lines along the surface of the cone, as [forward, right, up]. */
@@ -191,7 +208,7 @@ function beam(place, shape, segments, angle) {
     }
     return [...new Set(list)].filter((a) => Math.abs(a) <= half).sort((m, n) => m - n);
   };
-  return { h, top, range, ct, st, A, B, holds, free, at, edge, fan };
+  return { h, top, range, ct, st, A, B, holds, free, shadows, at, edge, fan };
 }
 
 const turnOf = (f, r) => (Math.atan2(r, f) * 180) / Math.PI;
@@ -243,7 +260,7 @@ export function coverage(place, shape, segments, angle = 0) {
  * ahead: nearest and furthest floor straight ahead, or null.
  */
 export function footprint(place, shape, segments, angle = 0) {
-  const { h, range, ct, st, A, B, holds, free, at, edge, fan } = beam(place, shape, segments, angle);
+  const { h, range, ct, st, A, B, holds, free, shadows, at, edge, fan } = beam(place, shape, segments, angle);
   const none = { areas: [], lines: [], ahead: null };
   if (h >= range || h <= 0) return none;
   const far = Math.sqrt(range * range - h * h);
@@ -258,19 +275,25 @@ export function footprint(place, shape, segments, angle = 0) {
   };
   const rim = edge(240).filter((d) => d[2] < -1e-6).map(([f, r, z]) => ({ a: turnOf(f, r), far: (Math.hypot(f, r) * h) / -z }));
   const round = holds(0, 0, -1), areas = [];
-  let run = [];
-  const finish = () => { if (run.length > 1) areas.push([...run.map((p) => p[1]), ...(round ? [] : run.map((p) => p[0]).reverse())]); run = []; };
+  // Along one direction the seen floor can fall apart where half walls stand in between; join each piece with its neighbours
+  let runs = [];
+  const finish = () => {
+    for (const run of runs) if (run.length > 1) areas.push([...run.map((p) => p[1]), ...(round && run.every((p) => p[2]) ? [] : run.map((p) => p[0]).reverse())]);
+    runs = [];
+  };
   for (const a of fan(180, rim.filter((p) => p.far < far).map((p) => p.a))) {
     const part = stretch(a), stop = part && free(a);
-    if (part && stop > part[0]) run.push([at(a, part[0]), at(a, Math.min(stop, part[1]))]);
-    else finish();
+    let pieces = part && stop > part[0] ? [[part[0], Math.min(stop, part[1])]] : [];
+    for (const [from, to] of shadows(a)) pieces = pieces.flatMap(([m, n]) => [[m, Math.min(n, from)], [Math.max(m, to), n]].filter(([i, j]) => j - i > 0.5));
+    if (pieces.length !== runs.length) finish();
+    pieces.forEach(([m, n], i) => (runs[i] ??= []).push([at(a, m), at(a, n), m === 0]));
   }
   finish();
   // All the way round once, then cut where range or a wall comes first
   const all = edge(1440).map(([f, r, z]) => {
     if (z > -1e-6) return null;
     const a = turnOf(f, r), away = (Math.hypot(f, r) * h) / -z;
-    return away <= far && away <= free(a) + 0.5 ? at(a, away) : null;
+    return away <= far && away <= free(a) + 0.5 && !shadows(a).some(([m, n]) => away > m && away < n) ? at(a, away) : null;
   });
   const gap = all.indexOf(null), order = gap < 0 ? [...all, all[0]] : [...all.slice(gap), ...all.slice(0, gap), null], lines = [];
   let line = [];

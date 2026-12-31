@@ -9,6 +9,7 @@ One map of the whole house in the Home Assistant sidebar, with every presence se
 - Views are drawn as cones in 3D: set a wall sensor's height and tilt it up or down, or put it on the ceiling. A dashed line shows where the cone meets the floor.
 - Ceiling heights can be set per floor, for the part under another floor, and per room.
 - Choose which of the sensors inside a device to draw, such as the tracking radar, presence radar and infrared motion of an Everything Presence Pro.
+- Half walls and railings have their own height. A sensor looks over a half wall if it hangs higher, except for the floor right behind it, and straight through a railing. Exported to Sweet Home 3D they keep those heights, and an opening without a wall above it leaves no wall at all.
 - Doors count as closed and stop a view, openings let it through. For radar you can tick "sees through closed doors".
 - Mark outlets and light switches on the walls. Dashed ones come from a photo, faint dotted ones from a similar house, and a question mark means inferred.
 - Try out sensors in Plan mode before you buy or move them: models from Aqara, Apollo, Everything Smart Home, Shelly, SwitchBot, SONOFF, Philips Hue, ecobee and Inovelli, or your own figures. Each shows the kind of sensor inside, with its chip and radar frequency where known. They are kept apart from your real sensors.

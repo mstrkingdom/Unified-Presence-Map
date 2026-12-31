@@ -282,10 +282,20 @@ function renderMap() {
   layers.zones.replaceChildren(...f.zones.map((z) =>
     s("polygon", { points: path(z.points), class: `zone${mark("zones", z.id)}`, "data-kind": "zones", "data-id": z.id })));
 
-  const wallLines = G.walls(built(f), f.doors);
-  layers.walls.replaceChildren(...wallLines.map(([a, b]) =>
-    s("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: "wall", "stroke-width": Math.max(9, px(2.5)), "pointer-events": "none" })),
-    ...f.walls.map((w) => s("line", { x1: w.points[0][0], y1: w.points[0][1], x2: w.points[1][0], y2: w.points[1][1], stroke: isSelected("walls", w.id) ? "" : "transparent", "stroke-width": Math.max(16, px(12)), class: mark("walls", w.id).trim(), "data-kind": "walls", "data-id": w.id })));
+  // What you grab a wall by. A railing's is slim, so a low wall under it can still be picked
+  const wallHold = (w) => s("line", { x1: w.points[0][0], y1: w.points[0][1], x2: w.points[1][0], y2: w.points[1][1], stroke: isSelected("walls", w.id) ? "" : "transparent", "stroke-width": w.rail ? Math.max(5, px(4)) : Math.max(16, px(12)), class: mark("walls", w.id).trim(), "data-kind": "walls", "data-id": w.id });
+  const wallLines = G.walls(built(f), f.doors), wide = Math.max(9, px(2.5));
+  layers.walls.replaceChildren(...wallLines.flatMap(([a, b], i) => {
+    const line = { x1: a[0], y1: a[1], x2: b[0], y2: b[1], "pointer-events": "none" };
+    // A half wall is hollow, a railing thin with posts
+    return [s("line", { ...line, class: "wall", "stroke-width": wide }), wallLines[i].height && s("line", { ...line, class: "wall-top", "stroke-width": wide - Math.max(4, px(2)) })].filter(Boolean);
+  }),
+    ...f.walls.filter((w) => w.basis && w.basis !== "measured").map((w) => s("line", { x1: w.points[0][0], y1: w.points[0][1], x2: w.points[1][0], y2: w.points[1][1], "pointer-events": "none", class: "wall-top", "stroke-width": wide + 1, "stroke-dasharray": `${wide * 0.6} ${wide * 1.4}`, "stroke-linecap": "butt" })),
+    ...f.walls.filter((w) => w.rail).flatMap((w) => {
+      const line = { x1: w.points[0][0], y1: w.points[0][1], x2: w.points[1][0], y2: w.points[1][1], "pointer-events": "none" };
+      return [s("line", { ...line, class: "wall", "stroke-width": wide / 4 }), s("line", { ...line, class: "wall", "stroke-width": wide * 0.7, "stroke-dasharray": `0.1 ${Math.max(18, px(8))}` })];
+    }),
+    ...f.walls.filter((w) => !G.isLow(w)).map(wallHold));
   layers.doors.replaceChildren(...f.doors.flatMap((d) => {
     const ends = G.doorEnds(d, built(f));
     if (!ends) return [];
@@ -295,7 +305,7 @@ function renderMap() {
       d.kind !== "opening" || isSelected("doors", d.id) ? s("line", { ...line, class: `door${isSelected("doors", d.id) ? " selected" : ""}`, "stroke-width": px(d.kind === "window" ? 0 : 2), "stroke-dasharray": `${px(3)} ${px(3)}` }) : null,
       s("line", { ...line, stroke: "transparent", "stroke-width": Math.max(24, px(16)), class: edit ? "movable" : "", "data-kind": "doors", "data-id": d.id }),
     ].filter(Boolean);
-  }));
+  }), ...f.walls.filter(G.isLow).sort((m, n) => Boolean(m.rail) - Boolean(n.rail)).map(wallHold));
 
   // Usual symbols, just off the wall in the room they serve. Dashed: from a photo. Dotted and faint: only in a similar house. A question mark: inferred
   layers.electrics.replaceChildren(...f.electrics.map((x) => {
@@ -834,11 +844,16 @@ function renderInspector() {
     }
     fields.push(h("p", { className: "muted" }, "Drag the bar on a wall to move it; rooms that share the wall follow (hold Shift to move only this one). Drag a corner to move it. Double-click a bar to add a corner there, or a corner to remove it."));
   } else if (kind === "walls") {
-    fields.push(h("p", { className: "muted" }, "Drag an end to move it."));
+    fields.push(heightField("Height", it.height || null, (cm) => { it.height = cm || undefined; }, it.rail ? show(91) : "Up to the ceiling", 2000),
+      it.height && heightField("Height at the other end", it.end || null, (cm) => { it.end = cm || undefined; }, "The same", 2000),
+      it.basis && it.basis !== "measured" && check(`${BASES[it.basis] || "Not measured"}. Tick once you have checked it`, false, (v) => { if (v) it.basis = undefined; }),
+      check("Railing you can see through", Boolean(it.rail), (v) => { it.rail = v ? true : undefined; }),
+      h("p", { className: "muted" }, "Sensors look over a half wall if they hang higher, and through a railing. Drag an end to move it."));
   } else if (kind === "doors") {
     fields.push(h("label", {}, h("span", {}, "Kind"), h("select", { onchange: (e) => change(() => { it.kind = e.target.value; }) },
       ...[["door", "Door"], ["opening", "Opening"], ["window", "Window"]].map(([v, t]) => h("option", { value: v, selected: (it.kind || "door") === v }, t)))));
     fields.push(lengthField("Width", it.width, (cm) => { it.width = cm; }));
+    if (it.kind === "opening") fields.push(heightField("Wall above it starts at", it.head || null, (cm) => { it.head = cm || undefined; }, "Open to the ceiling"));
   } else if (kind === "electrics") {
     fields.push(h("label", {}, h("span", {}, "Kind"), h("select", { onchange: (e) => change(() => { if (it.name === ELECTRICS[it.kind]) it.name = ELECTRICS[e.target.value]; it.kind = e.target.value; }) },
       ...Object.entries(ELECTRICS).map(([v, t]) => h("option", { value: v, selected: it.kind === v }, t)))), nameField(it),
@@ -856,7 +871,7 @@ function renderInspector() {
       h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
       angleField("Turn", it.turn || 0, (v) => { it.turn = v; }));
   }
-  const title = { electrics: "On the wall", rooms: "Room", zones: "Zone", walls: "Wall", doors: { window: "Window", opening: "Opening" }[it.kind] || "Door", furniture: it.fixed ? "Built in" : "Furniture" }[kind];
+  const title = { electrics: "On the wall", rooms: "Room", zones: "Zone", walls: it.rail ? "Railing" : it.height ? "Half wall" : "Wall", doors: { window: "Window", opening: "Opening" }[it.kind] || "Door", furniture: it.fixed ? "Built in" : "Furniture" }[kind];
   fill(panel, h("h2", {}, title), ...fields, h("div", { className: "actions" }, close, !it.fixed && removeButton()));
 }
 

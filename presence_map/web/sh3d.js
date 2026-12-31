@@ -1,7 +1,7 @@
 // Reads and writes Sweet Home 3D files (.sh3d): a zip with the plan in Home.xml.
 // That format also uses cm with y running down, so numbers go straight across.
 
-import { dist, norm, nearestWall, sides, outline, SHAPES, triangles } from "./geometry.js";
+import { dist, doorEnds, isLow, norm, nearestWall, sides, outline, SHAPES, triangles } from "./geometry.js";
 
 /** Things on the walls that are neither furniture nor sensor. */
 export const ELECTRICS = { outlet: "Outlet", switch: "Light switch" };
@@ -98,10 +98,10 @@ export function floorsOf(home, uid) {
   /** A height this app wrote next to what the format has a place for. */
   const own = (el, key) => { const p = [...el.children].find((c) => c.nodeName === "property" && c.getAttribute("name") === key); return (p && num(p, "value")) || undefined; };
   const levels = all("level").map((el) => ({ key: el.getAttribute("id"), name: el.getAttribute("name") || "Floor", elevation: num(el, "elevation"), index: num(el, "elevationIndex"),
-    ceiling: num(el, "height") || undefined, ceilingUnder: own(el, "presenceMapCeilingUnder") }));
+    ceiling: num(el, "height") || undefined, ceilingUnder: own(el, "presenceMapCeilingUnder"), gaps: gapsOf(el) }));
   levels.sort((a, b) => a.elevation - b.elevation || a.index - b.index);
   const first = levels[0]?.key ?? null;
-  if (!levels.length) levels.push({ key: null, name: home.getAttribute("name")?.replace(/^.*[\\/]|\.sh3d$/gi, "") || "Floor", elevation: 0 });
+  if (!levels.length) levels.push({ gaps: [], key: null, name: home.getAttribute("name")?.replace(/^.*[\\/]|\.sh3d$/gi, "") || "Floor", elevation: 0 });
   // Things without a level, or with one that does not exist, belong to the first
   const on = (tag, level) => all(tag).filter((el) => {
     const key = el.getAttribute("level") ?? el.parentNode?.getAttribute?.("level");
@@ -110,31 +110,61 @@ export function floorsOf(home, uid) {
 
   return levels.map((level) => {
     const lines = on("wall", level).map((el) => ({
-      points: [[num(el, "xStart"), num(el, "yStart")], [num(el, "xEnd"), num(el, "yEnd")]], thick: num(el, "thickness", THICK),
+      points: [[num(el, "xStart"), num(el, "yStart")], [num(el, "xEnd"), num(el, "yEnd")]], thick: num(el, "thickness", THICK), height: num(el, "height") || undefined, end: num(el, "heightAtEnd") || undefined, similar: basisIn(el), under: Boolean(own(el, "presenceMapUnder")),
     })).filter((w) => dist(...w.points) > 1);
+    // Clearly lower than the room: a half wall. It stays a wall of its own, whatever room it borders
+    const full = Math.max(level.ceiling || 0, ...lines.map((w) => w.height || 0)) || HEIGHT;
+    const half = lines.filter((w) => w.height && Math.max(w.height, w.end || 0) < full * 0.85), whole = lines.filter((w) => !half.includes(w));
     const rooms = on("room", level).map((el, i) => ({
       id: uid(), name: (el.getAttribute("name") || `Room ${i + 1}`).trim().slice(0, 60),
       ...(own(el, "presenceMapCeiling") ? { ceiling: own(el, "presenceMapCeiling") } : {}),
       ...(own(el, "presenceMapDrop") ? { drop: own(el, "presenceMapDrop") } : {}),
-      points: tidy(toCentreLines([...el.getElementsByTagName("point")].map((p) => [num(p, "x"), num(p, "y")]), lines)),
+      points: tidy(toCentreLines([...el.getElementsByTagName("point")].map((p) => [num(p, "x"), num(p, "y")]), whole)),
+      // A stairwell: no floor in it, or no ceiling over it
+      ...(el.getAttribute("floorVisible") === "false" ? { open: true } : el.getAttribute("ceilingVisible") === "false" ? { openAbove: true } : {}),
     })).filter((r) => r.points.length >= 3);
-    const walls = lines.filter((w) => !covered(w.points, rooms, w.thick / 2 + 8)).map((w) => ({ id: uid(), points: w.points }));
+    const walls = whole.filter((w) => !covered(w.points, rooms, w.thick / 2 + 8)).map((w) => ({ id: uid(), points: w.points }));
+    walls.push(...half.map((w) => ({ id: uid(), points: w.points, height: w.height, ...(w.end && w.end !== w.height ? { end: w.end } : {}), ...(w.similar ? { basis: w.similar } : {}), ...(w.under ? { under: true } : {}) })));
+    walls.push(...on("pieceOfFurniture", level).filter((el) => own(el, "presenceMapRail")).map((el) => {
+      const half = num(el, "width") / 2, turn = num(el, "angle"), c = Math.cos(turn) * half, n = Math.sin(turn) * half;
+      const [height, end, base, baseEnd] = railOf(el);
+      return { id: uid(), points: [[num(el, "x") - c, num(el, "y") - n], [num(el, "x") + c, num(el, "y") + n]], rail: true, height: height || num(el, "elevation") + num(el, "height", 91), ...(end ? { end } : {}), ...(base ? { base } : {}), ...(baseEnd ? { baseEnd } : {}) };
+    }));
     const doors = on("doorOrWindow", level).flatMap((el) => {
       const wall = nearestWall([num(el, "x"), num(el, "y")], [...rooms, ...walls]);
       if (!wall || wall.away > 45) return [];
       const words = `${el.getAttribute("name")} ${el.getAttribute("catalogId")}`.toLowerCase();
       const kind = /window|fenêtre|fenster|ventana|finestra/.test(words) || num(el, "elevation") > 40 ? "window" : /opening|doorway|archway/.test(words) ? "opening" : "door";
-      return [{ id: uid(), room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.max(20, num(el, "width", 80)), kind }];
+      return [{ id: uid(), room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.max(20, num(el, "width", 80)), kind, ...(kind === "opening" ? { head: num(el, "height") || undefined } : {}) }];
     });
+    for (const [x, y, width] of level.gaps) {
+      const wall = nearestWall([x, y], [...rooms, ...walls.filter((w) => !isLow(w))]);
+      if (wall && wall.away < 45) doors.push({ id: uid(), room: wall.room.id, seg: wall.seg, t: wall.t, width, kind: "opening" });
+    }
     const kindOf = (el) => [...el.children].find((c) => c.nodeName === "property" && c.getAttribute("name") === "presenceMapElectric")?.getAttribute("value");
     const electrics = on("pieceOfFurniture", level).filter((el) => Object.hasOwn(ELECTRICS, kindOf(el))).map((el) => ({
       id: uid(), kind: kindOf(el), name: (el.getAttribute("name") || ELECTRICS[kindOf(el)]).slice(0, 60), x: num(el, "x"), y: num(el, "y"),
       heading: norm((num(el, "angle") * 180) / Math.PI + 90), height: num(el, "elevation") + 6, ...electricExtras(el) }));
-    const furniture = on("pieceOfFurniture", level).filter((el) => !kindOf(el) && num(el, "elevation") < 150 && ((num(el, "width") >= 15 && num(el, "depth") >= 15) || shapeOf(el).shape) && el.getAttribute("visible") !== "false")
-      .map((el) => ({ id: uid(), name: (el.getAttribute("name") ?? "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), w: num(el, "width"), d: num(el, "depth"), turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360, ...(el.getAttribute("movable") === "false" ? { fixed: true } : {}), ...shapeOf(el) }));
+    const furniture = on("pieceOfFurniture", level).filter((el) => !kindOf(el) && !own(el, "presenceMapRail") && num(el, "elevation") < 150 && ((num(el, "width") >= 15 && num(el, "depth") >= 15) || shapeOf(el).shape) && el.getAttribute("visible") !== "false")
+      .map((el) => ({ id: uid(), name: (el.getAttribute("name") ?? "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), ...(num(el, "elevation") ? { z: num(el, "elevation") } : {}), w: num(el, "width"), d: num(el, "depth"), h: num(el, "height") || undefined, turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360, ...(el.getAttribute("movable") === "false" ? { fixed: true } : {}), ...shapeOf(el) }));
     const heights = Object.fromEntries(["ceiling", "ceilingUnder"].filter((k) => level[k]).map((k) => [k, level[k]]));
     return { name: level.name, elevation: level.elevation, ...heights, rooms, walls, doors, furniture, ...(electrics.length ? { electrics } : {}) };
   }).filter((f) => f.rooms.length || f.walls.length || f.furniture.length);
+}
+
+/** Heights of a railing: top, top at the far end, bottom, bottom at the far end. 0 when not said. */
+function railOf(el) {
+  const text = [...el.children].find((c) => c.getAttribute("name") === "presenceMapRail").getAttribute("value");
+  return [0, 1, 2, 3].map((i) => { const v = Number(text.split(" ")[i]); return v > 5 && v < 1000 ? v : 0; });
+}
+const basisIn = (el) => { const v = [...el.children].find((c) => c.nodeName === "property" && c.getAttribute("name") === "presenceMapBasis")?.getAttribute("value"); return Object.hasOwn(BASES, v) ? v : undefined; };
+
+/** Where rooms run into each other without any wall. The format has nothing to say that with, so the walls are left out and we note it. */
+function gapsOf(el) {
+  try {
+    const list = JSON.parse([...el.children].find((c) => c.getAttribute("name") === "presenceMapOpenings").getAttribute("value"));
+    return list.filter((g) => Array.isArray(g) && g.length === 3 && g.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)).slice(0, 500);
+  } catch { return []; }
 }
 
 /** The shape we wrote ourselves. Other programs keep it in the 3D model, which is not read. */
@@ -144,8 +174,9 @@ function shapeOf(el) {
     // Only shares between 0 and 1 (a little over is fine), and not endless lists
     const good = (list, least) => Array.isArray(list) && list.length >= least && list.length <= 300 && list.every((p) => Array.isArray(p) && p.length === 2 && p.every((v) => typeof v === "number" && Math.abs(v) < 3));
     try {
-      const { points, lines } = JSON.parse(own.presenceMapDrawing);
-      if (good(points, 3)) return { shape: "custom", points, ...(Array.isArray(lines) && lines.length <= 300 && lines.every((l) => good(l, 2)) ? { lines } : {}) };
+      const { points, lines, treads } = JSON.parse(own.presenceMapDrawing);
+      const stairs = Array.isArray(treads) && treads.length <= 100 && treads.every((t) => Array.isArray(t) && t.length === 3 && Number.isFinite(t[0]) && Number.isFinite(t[1]) && good(t[2], 3));
+      if (good(points, 3)) return { shape: "custom", points, ...(stairs ? { treads } : {}), ...(Array.isArray(lines) && lines.length <= 300 && lines.every((l) => good(l, 2)) ? { lines } : {}) };
     } catch { /* a damaged drawing falls back to a rectangle */ }
     return {};
   }
@@ -239,19 +270,53 @@ function model(boxes) {
   return `${lines.join("\n")}\n`;
 }
 
-/** An outline pulled up to a block. */
+/** An outline pulled up to a block, or for stairs one block per tread: [bottom, top, outline], all as shares of the whole. */
 function solid(piece) {
-  const { w, d } = piece, points = outline(piece), n = points.length, lines = [];
-  for (const y of [0, 1]) for (const p of points) lines.push(`v ${(p[0] / w + 0.5).toFixed(4)} ${y} ${(p[1] / d + 0.5).toFixed(4)}`);
-  for (const [a, b, c] of triangles(points)) lines.push(`f ${a + 1} ${b + 1} ${c + 1}`, `f ${n + a + 1} ${n + c + 1} ${n + b + 1}`);
-  for (let i = 0; i < n; i++) { const j = (i + 1) % n; lines.push(`f ${i + 1} ${j + 1} ${n + j + 1} ${n + i + 1}`); }
+  const { w, d } = piece, lines = [];
+  let from = 0;
+  const block = (low, high, points) => {
+    const n = points.length, at = (i) => from + i + 1;
+    for (const y of [low, high]) for (const p of points) lines.push(`v ${p[0].toFixed(4)} ${y} ${p[1].toFixed(4)}`);
+    for (const [a, b, c] of triangles(points)) lines.push(`f ${at(a)} ${at(b)} ${at(c)}`, `f ${at(n + a)} ${at(n + c)} ${at(n + b)}`);
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; lines.push(`f ${at(i)} ${at(j)} ${at(n + j)} ${at(n + i)}`); }
+    from += 2 * n;
+  };
+  if (piece.treads) for (const [low, high, points] of piece.treads) block(low, high, points);
+  else block(0, 1, outline(piece).map((p) => [p[0] / w + 0.5, p[1] / d + 0.5]));
   return `${lines.join("\n")}\n`;
+}
+
+/** Posts with a rail on top, so it can be seen through. top and foot give the heights at both ends, as shares of the whole. */
+function railing(length, top, foot, tall) {
+  const lines = [], posts = Math.max(2, Math.round(length / 12) + 1), thick = 2.5 / length, bar = Math.min(0.3, 6 / tall);
+  const block = (x0, x1, z0, z1, low, high) => {
+    const n = lines.filter((l) => l[0] === "v").length;
+    for (const z of [z0, z1]) for (const [x, y] of [[x0, low(x0)], [x1, low(x1)], [x1, high(x1)], [x0, high(x0)]]) lines.push(`v ${x.toFixed(4)} ${y.toFixed(4)} ${z}`);
+    for (const f of [[4, 3, 2, 1], [5, 6, 7, 8], [1, 2, 6, 5], [2, 3, 7, 6], [3, 4, 8, 7], [4, 1, 5, 8]]) lines.push(`f ${f.map((i) => i + n).join(" ")}`);
+  };
+  const up = (x) => top[0] + (top[1] - top[0]) * x, down = (x) => foot[0] + (foot[1] - foot[0]) * x, under = (x) => up(x) - bar;
+  block(0, 1, 0, 1, under, up);
+  for (let i = 0; i < posts; i++) { const x = (i / (posts - 1)) * (1 - thick); block(x, x + thick, 0.3, 0.7, down, under); }
+  return `${lines.join("\n")}\n`;
+}
+
+/** The parts of a line of wall that are left when the open stretches are taken out. */
+function cut([a, b], gaps) {
+  const l = line([a, b]);
+  let rest = [[0, l.length]];
+  for (const gap of gaps) {
+    if (gap.some((p) => Math.abs(off(l, p)) > 3)) continue;
+    const [m, n] = gap.map((p) => along(l, p)).sort((i, j) => i - j);
+    rest = rest.flatMap(([i, j]) => [[i, Math.min(j, m)], [Math.max(i, n), j]].filter(([f, t]) => t - f > 1));
+  }
+  return rest.map((part) => part.map((s) => [l.a[0] + l.ux * s, l.a[1] + l.uy * s]));
 }
 
 const FRAME = [[0, 0, 0, 0.05, 1, 1], [0.95, 0, 0, 1, 1, 1], [0, 0.97, 0, 1, 1, 1]];
 const MODELS = {
   door: model([...FRAME, [0.05, 0, 0.35, 0.95, 0.97, 0.65]]),
-  opening: model(FRAME),
+  // Only a strip on the floor and one under the wall above: no frame, so nothing stands in it
+  opening: model([[0, 0, 0, 1, 0.002, 1], [0, 0.998, 0, 1, 1, 1]]),
   window: model([...FRAME, [0, 0, 0, 1, 0.05, 1], [0.48, 0.05, 0.4, 0.52, 0.97, 0.6]]),
   box: model([[0, 0, 0, 1, 1, 1]]),
 };
@@ -267,30 +332,33 @@ export function writeSh3d(floors, name = "Home") {
   let ids = 0, elevation = 0;
   floors.forEach((f, i) => {
     const level = `level${i}`, tall = f.ceiling || HEIGHT;
-    levels.push(tag("level", { id: level, name: f.name, elevation: f.elevation ?? elevation, floorThickness: SLAB, height: tall, elevationIndex: i }, f.ceilingUnder ? property("presenceMapCeilingUnder", f.ceilingUnder) : ""));
+    const items = [...f.rooms, ...(f.walls || []).filter((w) => !isLow(w))], low = (f.walls || []).filter(isLow);
+    // An opening without a top is no opening in a wall: there is no wall
+    const gaps = f.doors.filter((d) => d.kind === "opening" && !d.head).map((d) => doorEnds(d, items)).filter(Boolean);
+    levels.push(tag("level", { id: level, name: f.name, elevation: f.elevation ?? elevation, floorThickness: SLAB, height: tall, elevationIndex: i }, (f.ceilingUnder ? property("presenceMapCeilingUnder", f.ceilingUnder) : "") + (gaps.length ? property("presenceMapOpenings", JSON.stringify(gaps.map(([p, q]) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, dist(p, q)].map((v) => Math.round(v * 100) / 100)))) : "")));
     elevation = (f.elevation ?? elevation) + tall + SLAB;
-    const items = [...f.rooms, ...(f.walls || [])];
     for (const d of f.doors) {
       const item = items.find((x) => x.id === d.room), edge = item && sides(item)[d.seg];
       if (!edge) continue;
+      if (d.kind === "opening" && !d.head) continue;
       const kind = d.kind || "door", window = kind === "window", l = line(edge);
       const at = Math.max(d.width / 2, Math.min(l.length - d.width / 2, d.t * l.length));
       things.push(tag("doorOrWindow", {
         id: `door${ids++}`, name: { door: "Door", opening: "Opening", window: "Window" }[kind], level, x: l.a[0] + l.ux * at, y: l.a[1] + l.uy * at,
-        angle: (Math.atan2(l.uy, l.ux) + Math.PI * 2) % (Math.PI * 2), elevation: window ? 90 : 0, width: d.width, depth: THICK, height: window ? 110 : 205, model: kind,
+        angle: (Math.atan2(l.uy, l.ux) + Math.PI * 2) % (Math.PI * 2), elevation: window ? 90 : 0, width: d.width, depth: THICK, height: window ? 110 : d.head || 205, model: kind,
         backFaceShown: "true", color: kind === "opening" ? "FFFFFF" : undefined,
       }));
     }
     for (const x of f.furniture) {
       const model = x.shape ? `shape${ids}` : "box";
       if (x.shape) models[model] = solid(x);
-      things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "true", x: x.x, y: x.y, angle: ((x.turn || 0) * Math.PI) / 180, width: x.w, depth: x.d, height: x.h || 75, movable: x.fixed ? "false" : undefined, model, ...(x.shape ? { backFaceShown: "true" } : {}) }, x.shape ? property("presenceMapShape", x.shape) + (x.arm ? property("presenceMapArm", x.arm) : "") + (x.points ? property("presenceMapDrawing", JSON.stringify({ points: x.points, lines: x.lines })) : "") : ""));
+      things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "true", x: x.x, y: x.y, angle: ((x.turn || 0) * Math.PI) / 180, elevation: x.z || undefined, width: x.w, depth: x.d, height: x.h || 75, movable: x.fixed ? "false" : undefined, model, ...(x.shape ? { backFaceShown: "true" } : {}) }, x.shape ? property("presenceMapShape", x.shape) + (x.arm ? property("presenceMapArm", x.arm) : "") + (x.points ? property("presenceMapDrawing", JSON.stringify({ points: x.points, treads: x.treads, lines: x.lines })) : "") : ""));
     }
     for (const x of f.electrics || []) {
       things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "false", x: x.x, y: x.y, angle: ((norm(x.heading - 90) + 360) % 360) * (Math.PI / 180), elevation: Math.max(0, (x.height ?? (x.kind === "switch" ? 122 : 38)) - 6), width: 7, depth: 13, height: 12, movable: "false", model: "box" },
         property("presenceMapElectric", x.kind) + (BASES[basisOf(x)] && basisOf(x) !== "measured" ? property("presenceMapBasis", basisOf(x)) : "") + (x.note ? property("presenceMapNote", x.note) : "")));
     }
-    const lines = joinWalls(items).map((points) => ({ id: `wall${ids++}`, points }));
+    const lines = joinWalls(items).flatMap((l) => cut(l, gaps)).map((points) => ({ id: `wall${ids++}`, points }));
     const ends = lines.flatMap((w) => [{ w, end: 0 }, { w, end: 1 }]);
     const mate = (w, end) => {
       const here = ends.filter((e) => dist(e.w.points[e.end], w.points[end]) < 1);
@@ -299,8 +367,19 @@ export function writeSh3d(floors, name = "Home") {
     for (const w of lines) {
       walls.push(tag("wall", { id: w.id, level, wallAtStart: mate(w, 0), wallAtEnd: mate(w, 1), xStart: w.points[0][0], yStart: w.points[0][1], xEnd: w.points[1][0], yEnd: w.points[1][1], height: tall, thickness: THICK, pattern: "hatchUp" }));
     }
+    for (const w of low) {
+      const [a, b] = w.points, length = dist(a, b), height = w.height || 91;
+      if (!w.rail) {
+        walls.push(tag("wall", { id: `wall${ids++}`, level, xStart: a[0], yStart: a[1], xEnd: b[0], yEnd: b[1], height, heightAtEnd: w.end, thickness: THICK, pattern: "hatchUp" }, (w.under ? property("presenceMapUnder", 1) : "") + (w.basis && w.basis !== "measured" ? property("presenceMapBasis", w.basis) : "")));
+        continue;
+      }
+      const name = `rail${ids}`, end = w.end || height, base = w.base || 0, baseEnd = w.baseEnd ?? base, low = Math.min(base, baseEnd), tall = Math.max(height, end) - low;
+      models[name] = railing(length, [height, end].map((v) => (v - low) / tall), [base, baseEnd].map((v) => (v - low) / tall), tall);
+      things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: "Railing", level, nameVisible: "false", x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, angle: Math.atan2(b[1] - a[1], b[0] - a[0]), elevation: low || undefined, width: length, depth: 6, height: tall, movable: "false", model: name },
+        property("presenceMapRail", [height, w.end || 0, base, w.baseEnd || 0].map((v) => Math.round(v * 100) / 100).join(" "))));
+    }
     for (const r of f.rooms) {
-      rooms.push(tag("room", { id: `room${ids++}`, level, name: r.name, areaVisible: "true", nameYOffset: -10, areaYOffset: 15 }, (r.ceiling ? property("presenceMapCeiling", r.ceiling) : "") + (r.drop ? property("presenceMapDrop", r.drop) : "") + r.points.map((p) => tag("point", { x: p[0], y: p[1] })).join("")));
+      rooms.push(tag("room", { id: `room${ids++}`, level, name: r.name, floorVisible: r.open ? "false" : undefined, ceilingVisible: r.open || r.openAbove ? "false" : undefined, areaVisible: "true", nameYOffset: -10, areaYOffset: 15 }, (r.ceiling ? property("presenceMapCeiling", r.ceiling) : "") + (r.drop ? property("presenceMapDrop", r.drop) : "") + r.points.map((p) => tag("point", { x: p[0], y: p[1] })).join("")));
     }
   });
   const xml = `<?xml version='1.0'?>\n${tag("home", { version: "7000", name, camera: "topCamera", selectedLevel: "level0", wallHeight: HEIGHT }, `\n${levels.join("")}${things.join("")}${walls.join("")}${rooms.join("")}`)}`;

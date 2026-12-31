@@ -215,3 +215,31 @@ test("every catalogue part says what kind of sensor it is", () => {
   assert.equal(techLine(CATALOG[0].parts[0]), "mmWave radar, 24 GHz, Hi-Link LD2450");
   assert.match(techLine(CATALOG.find((m) => m.id === "snzb-06p").parts[0]), /^Microwave radar, 5.8 GHz/);
 });
+
+test("a sensor sees over a half wall except for the floor right behind it, and through a railing", () => {
+  const place = { x: 0, y: 150, heading: 0 }, shape = { fov: 90, vfov: 90, range: 700, height: 200, top: 244 }, line = [[300, -900], [300, 900]];
+  const seen = (item) => { const w = G.walls([item], []); return { g: G.footprint(place, shape, w), far: Math.max(...G.coverage(place, shape, w).map((p) => p[0])) }; };
+  const on = (g, x) => g.areas.some((a) => G.inside([x, 150], a));
+  const half = seen({ points: line, height: 100 }), full = seen({ points: line }), rail = seen({ points: line, height: 100, rail: true });
+  // Eyes at 200, wall top at 100, 296 away: its shadow on the floor is as long again
+  assert.deepEqual([280, 320, 570, 620].map((x) => on(half.g, x)), [true, false, false, true]);
+  assert.deepEqual([280, 320, 620].map((x) => on(full.g, x)), [true, false, false]);
+  assert.deepEqual([280, 320, 620].map((x) => on(rail.g, x)), [true, true, true]);
+  assert.ok(half.far > 650 && full.far < 301 && rail.far > 650);
+  const lowDown = G.walls([{ points: line, height: 220 }], []);
+  assert.ok(Math.max(...G.coverage(place, shape, lowDown).map((p) => p[0])) < 301, "one higher than the sensor hides what is behind it");
+});
+
+test("a Sweet Home 3D file has no wall in an open side, and low walls and railings at their own height", async () => {
+  const { writeSh3d } = await import("../presence_map/web/sh3d.js");
+  const room = { id: "r", name: "Room", points: [[0, 0], [400, 0], [400, 300], [0, 300]] };
+  const file = (opening, walls = []) => writeSh3d([{ name: "Lower", rooms: [room], walls, doors: [{ id: "d", room: "r", seg: 0, t: 0.5, width: 400, kind: "opening", ...opening }], furniture: [] }]).text();
+  const walls = (text) => [...text.matchAll(/<wall .*?>/g)].map((m) => m[0]);
+  const open = await file({}, [{ id: "a", points: [[0, 0], [200, 0]], height: 90 }, { id: "b", points: [[200, 0], [400, 0]], height: 95, rail: true }]);
+  assert.deepEqual(walls(open).map((w) => w.match(/height="(\d+)"/)[1]).sort(), ["244", "244", "244", "90"]);
+  assert.match(open, /name="Railing"[^>]* height="95"/);
+  assert.ok(!open.includes("<doorOrWindow"));
+  const header = await file({ head: 210 });
+  assert.equal(walls(header).length, 4);
+  assert.match(header, /<doorOrWindow[^>]* height="210"/);
+});

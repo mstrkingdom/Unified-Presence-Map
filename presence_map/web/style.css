@@ -85,6 +85,7 @@ h3 { margin: 16px 0 4px; font-size: 13.5px; }
 .room.low { fill: var(--room-low); }
 .room.on { fill: var(--room-on); }
 .wall { stroke: var(--wall); stroke-linecap: round; }
+.wall-top { stroke: var(--room); stroke-linecap: butt; }
 .furniture { fill: var(--furniture); stroke: var(--furniture-line); }
 .steps { fill: transparent; stroke: var(--muted); }
 .drop { fill: none; stroke: var(--ink); stroke-opacity: .75; pointer-events: none; }
