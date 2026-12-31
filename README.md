@@ -10,7 +10,7 @@ One map of the whole house in the Home Assistant sidebar, with every presence se
 - Ceiling heights can be set per floor, for the part under another floor, and per room.
 - Choose which of the sensors inside a device to draw, such as the tracking radar, presence radar and infrared motion of an Everything Presence Pro.
 - Doors count as closed and stop a view, openings let it through. For radar you can tick "sees through closed doors".
-- Try out sensors in Plan mode before you buy or move them: models from Aqara, Apollo, Everything Smart Home, Shelly, SwitchBot, SONOFF and Philips Hue, or your own figures. They are kept apart from your real sensors.
+- Try out sensors in Plan mode before you buy or move them: models from Aqara, Apollo, Everything Smart Home, Shelly, SwitchBot, SONOFF, Philips Hue and ecobee, or your own figures. Each shows the kind of sensor inside, with its chip and radar frequency where known. They are kept apart from your real sensors.
 - Watch tracked people move. Rooms and zones light up while someone is in them.
 - Zones stored on an Everything Presence Pro or Lite, or on an FP400, are drawn where they really are.
 

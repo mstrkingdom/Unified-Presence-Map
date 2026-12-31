@@ -31,6 +31,7 @@ PROFILES: dict[str, dict[str, Any]] = {
         "ceiling": {"fov": 79.6, "vfov": 90},
     },
     "fp300": {"label": "Aqara FP300", "fov": 120, "vfov": 120, "range": 600, "tracks": False},
+    "ecobee": {"label": "ecobee room sensor", "fov": 140, "vfov": 100, "range": 600, "tracks": False},
     "tracker": {"label": "Tracking sensor", "fov": 120, "vfov": 70, "range": 600, "tracks": True},
     "presence": {"label": "Presence sensor", "fov": 100, "vfov": 80, "range": 500, "tracks": False},
 }
@@ -112,6 +113,8 @@ def classify(device: dict) -> str | None:
         return "fp400"
     if "fp300" in text or "ps_s04" in text or "sensor_occupy_agl8" in text:
         return "fp300"
+    if "ecobee" in maker and "room_sensor" in text:
+        return "ecobee"
     return None
 
 
@@ -292,7 +295,7 @@ def describe(group: list[dict], entities: list[dict], states: dict) -> dict | No
     if not (presence or source or disabled_axes or listing):
         return None  # the name fits, but there is nothing to show
     product = product or "presence"
-    if product in ("fp300", "ep1", "presence"):
+    if product in ("fp300", "ep1", "ecobee", "presence"):
         hints.append("This sensor reports whether someone is there, not where they are. "
                      "Its area lights up instead of showing dots.")
 

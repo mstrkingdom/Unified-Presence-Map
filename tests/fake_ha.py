@@ -37,6 +37,7 @@ DEVICES = [
     device("leftover", "Everything Presence Pro", "EverythingSmartTechnology", "Everything Presence Pro", None, [("other", "x")]),
     device("configurator", "Everything Presence Zone Configurator", "EverythingSmartHome", "Home Assistant App", None, [("hassio", "zones")], entry_type="service"),
     device("download", "Aqara FP400 (Matter)", "RAR", "integration", None, [("hacs", "1")], entry_type="service"),
+    device("eco_room", "Bedroom", "ecobee", "ecobee Room Sensor", "bedroom", [("ecobee", "e")]),
     device("lamp", "Lamp", "Philips", "Hue", "kitchen", [("hue", "d")]),
 ]
 AREAS = [{"area_id": a, "name": n, "floor_id": f} for a, n, f in [
@@ -100,6 +101,7 @@ class FakeHome:
         self.add("configurator", "update.everything_presence_zone_configurator_update", "off", "hassio")
         self.add("configurator", "binary_sensor.everything_presence_zone_configurator_running", "on", "hassio", device_class="running")
         self.add("download", "update.aqara_fp400_matter_update", "off", "hacs")
+        self.add("eco_room", "binary_sensor.bedroom_occupancy", "off", "ecobee", device_class="occupancy")
         self.add("lamp", "light.lamp", "on", "hue")
 
     async def set(self, entity_id, state, **attributes):

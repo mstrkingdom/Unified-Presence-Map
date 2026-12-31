@@ -1,13 +1,13 @@
 :root {
   color-scheme: light dark;
   --bg: #eef1f3; --panel: #ffffff; --ink: #1d2730; --muted: #5b6873; --line: #d3dade;
-  --room: #ffffff; --room-on: #e2f3ea; --wall: #3a4650; --glass: #8fc7dd; --grid: #dfe5e8; --accent: #0b6e8f; --accent-ink: #ffffff;
+  --room: #ffffff; --room-on: #e2f3ea; --room-low: #f1eee8; --wall: #3a4650; --glass: #8fc7dd; --grid: #dfe5e8; --accent: #0b6e8f; --accent-ink: #ffffff;
   --warn: #8a4b00; --warn-bg: #fff1dc; --furniture: #e6e1d8; --furniture-line: #a99f8d;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #14191d; --panel: #1e252b; --ink: #e6ebef; --muted: #9aa8b3; --line: #333e47;
-    --room: #232c33; --room-on: #20402f; --wall: #6b7984; --glass: #7fe0ff; --grid: #1d2429; --accent: #58b9d8; --accent-ink: #0d1a20;
+    --room: #232c33; --room-on: #20402f; --room-low: #1a2127; --wall: #6b7984; --glass: #7fe0ff; --grid: #1d2429; --accent: #58b9d8; --accent-ink: #0d1a20;
     --warn: #ffc46b; --warn-bg: #3a2c14; --furniture: #37362f; --furniture-line: #7b7565;
   }
 }
@@ -60,6 +60,7 @@ details summary { cursor: pointer; margin-top: 16px; color: var(--muted); }
 #hint { position: absolute; z-index: 2; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 180px); margin: 0; padding: 6px 12px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line); text-align: center; pointer-events: none; }
 #hint:empty { display: none; }
 #view-buttons { position: absolute; z-index: 2; right: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 5px; }
+#view-buttons [aria-pressed=false] { color: var(--muted); text-decoration: line-through; }
 label { display: block; margin: 10px 0; }
 label > span { display: block; margin-bottom: 3px; color: var(--muted); font-size: 12.5px; }
 input:not([type=checkbox]):not([type=range]), select { width: 100%; min-height: 34px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); }
@@ -73,16 +74,20 @@ h3 { margin: 16px 0 4px; font-size: 13.5px; }
 .inner { padding: 2px 0 6px; border-bottom: 1px solid var(--line); }
 .inner label.check { margin: 6px 0; }
 .sensor-row.model { grid-template-columns: 1fr auto; }
-.sensor-row.model.on { background: var(--bg); outline: 1px solid var(--accent); }
+.sensor-row.model.on { background: var(--bg); color: var(--ink); outline: 1px solid var(--accent); }
+.tech { margin: 2px 0 6px; }
+.model .how { margin-top: 3px; color: var(--ink); }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
 .note { margin: 10px 0; padding: 8px 10px; border-radius: 7px; background: var(--bg); color: var(--muted); font-size: 13px; }
 
 /* map */
 .room { fill: var(--room); stroke: none; transition: fill .3s; }
+.room.low { fill: var(--room-low); }
 .room.on { fill: var(--room-on); }
 .wall { stroke: var(--wall); stroke-linecap: round; }
 .furniture { fill: var(--furniture); stroke: var(--furniture-line); }
 .steps { fill: transparent; stroke: var(--muted); }
+.drop { fill: none; stroke: var(--ink); stroke-opacity: .75; pointer-events: none; }
 .step { fill: none; stroke: var(--muted); pointer-events: none; }
 .fixture { fill: var(--room); stroke: var(--wall); }
 .door { stroke: var(--muted); fill: none; }
@@ -91,6 +96,8 @@ h3 { margin: 16px 0 4px; font-size: 13.5px; }
 .zone.on { fill-opacity: .34; }
 .selected { stroke: var(--accent) !important; stroke-width: 2.5px !important; vector-effect: non-scaling-stroke; }
 .name { fill: var(--ink); text-anchor: middle; pointer-events: none; }
+.no-names .name { display: none; }
+.label-hold { fill: transparent; }
 .name.sub { fill: var(--muted); }
 .coverage { fill: var(--c); fill-opacity: .06; stroke: var(--c); stroke-opacity: .35; vector-effect: non-scaling-stroke; pointer-events: none; transition: fill-opacity .3s; }
 .ground { fill: var(--c); fill-opacity: .10; pointer-events: none; transition: fill-opacity .3s; }
@@ -125,6 +132,8 @@ h3 { margin: 16px 0 4px; font-size: 13.5px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 @media (max-width: 800px) {
   main { flex-direction: column; }
+  #view-buttons { flex-direction: row; }
+  #hint { bottom: 54px; max-width: calc(100% - 20px); width: max-content; }
   #stage { flex: 1 1 60%; min-height: 50vh; }
   aside { width: auto; max-height: 34vh; }
   #sidebar { order: 2; border: 0; border-top: 1px solid var(--line); }

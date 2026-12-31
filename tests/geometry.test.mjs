@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as G from "../presence_map/web/geometry.js";
-import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts } from "../presence_map/web/catalog.js";
+import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts, techLine, techOf } from "../presence_map/web/catalog.js";
 import { format, parse } from "../presence_map/web/units.js";
 
 const near = (a, b, by = 0.01) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < by, `${a} is not ${b}`));
@@ -188,4 +188,29 @@ test("a sensor shows its main part until others are chosen, and keeps its old se
   // Placed before the app remembered the product, and now offline
   assert.equal(modelOf({ profile: { label: "Aqara FP300" } }, undefined).id, "fp300");
   assert.equal(partsOf({ profile: { fov: 100, range: 500 } }, { product: "presence", profile: { fov: 100, range: 500 } })[0].range, 500);
+});
+
+test("a sunken room shows a step at its openings and nowhere else", () => {
+  const low = { ...room("low", 0, 0, 400, 300), drop: 18 }, rooms = [low, room("b", 400, 0, 300, 300), room("c", 0, 300, 400, 200)];
+  assert.deepEqual(G.steps(rooms, []), []);
+  const opening = { room: "b", seg: 3, t: 0.5, width: 200, kind: "opening" };
+  const [step, ...more] = G.steps(rooms, [opening, { room: "c", seg: 0, t: 0.5, width: 80, kind: "door" }]);
+  assert.equal(more.length, 0);
+  near([step.a[0], Math.min(step.a[1], step.b[1]), Math.max(step.a[1], step.b[1])], [400, 50, 250]);
+  near(step.low, [-1, 0]);
+  assert.deepEqual(G.steps(rooms.map((r) => ({ ...r, drop: 18 })), [opening]), [], "level with each other");
+});
+
+test("a room's name moves clear of what is already there, but stays in the room", () => {
+  const r = room("a", 0, 0, 600, 500), home = G.labelPoint(r.points);
+  near(G.labelSpot(r.points, 100, 30, []), home);
+  const at = G.labelSpot(r.points, 100, 30, [{ x: home[0], y: home[1], w: 60, h: 20 }]);
+  assert.ok(Math.abs(at[0] - home[0]) >= 80 || Math.abs(at[1] - home[1]) >= 25);
+  assert.ok(G.inside(at, r.points));
+});
+
+test("every catalogue part says what kind of sensor it is", () => {
+  for (const m of CATALOG) for (const part of m.parts) assert.ok(techOf(part).type && techLine(part).length > 5, m.name);
+  assert.equal(techLine(CATALOG[0].parts[0]), "mmWave radar, 24 GHz, Hi-Link LD2450");
+  assert.match(techLine(CATALOG.find((m) => m.id === "snzb-06p").parts[0]), /^Microwave radar, 5.8 GHz/);
 });

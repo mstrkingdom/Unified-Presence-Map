@@ -290,6 +290,56 @@ export function ceilingAt(point, floor, floors) {
   return floor.ceiling || 244;
 }
 
+/**
+ * Where the floor steps down between two rooms with nothing but an opening between them.
+ * Returns { a, b, low } with low the direction of the lower side. A room's drop is how far its floor lies below the rest.
+ */
+export function steps(rooms, doors) {
+  const standing = walls(rooms, doors.filter((d) => d.kind === "opening")), found = [];
+  for (const room of rooms.filter((r) => r.drop > 0)) {
+    for (const [a, b] of edges(room.points)) {
+      const length = dist(a, b);
+      if (length < 1) continue;
+      const u = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+      const span = (line) => (line.every((p) => Math.abs((p[1] - a[1]) * u[0] - (p[0] - a[0]) * u[1]) < 3)
+        ? line.map((p) => Math.max(0, Math.min(length, (p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1]))).sort((m, n) => m - n) : [0, 0]);
+      const spot = (s) => [a[0] + u[0] * s, a[1] + u[1] * s], turn = inside([(a[0] + b[0]) / 2 - u[1] * 2, (a[1] + b[1]) / 2 + u[0] * 2], room.points) ? 1 : -1;
+      for (const other of rooms.filter((r) => r !== room && (r.drop || 0) < room.drop)) {
+        for (const edge of edges(other.points)) {
+          const [from, to] = span(edge);
+          if (to - from < 5) continue;
+          let at = from;
+          for (const [start, end] of [...standing.map(span).filter((w) => w[1] - w[0] > 0.5).sort((m, n) => m[0] - n[0]), [to, to]]) {
+            if (Math.min(start, to) - at > 5) found.push({ a: spot(at), b: spot(Math.min(start, to)), low: [-u[1] * turn, u[0] * turn] });
+            at = Math.max(at, end);
+          }
+        }
+      }
+    }
+  }
+  return found;
+}
+
+/** Do two boxes { x, y, w, h } around their middles touch? */
+const touch = (a, b) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 && Math.abs(a.y - b.y) < (a.h + b.h) / 2;
+
+/** A place for a w by h label: the room's roomiest spot, or the nearest one inside it that is
+ *  clear of what is already there. Null when every place is taken, unless `must` is set. */
+export function labelSpot(polygon, w, h, taken, must = true) {
+  const home = labelPoint(polygon), size = Math.max(6, h / 2);
+  let best = home, least = Infinity;
+  for (let i = -10; i <= 10; i++) {
+    for (let j = -10; j <= 10; j++) {
+      const p = { x: home[0] + i * size, y: home[1] + j * size, w, h };
+      const holds = [[-1, -1], [1, -1], [1, 1], [-1, 1]].every(([m, n]) => inside([p.x + (m * w) / 2, p.y + (n * h) / 2], polygon));
+      if (!holds && (i || j)) continue;
+      const cost = Math.hypot(i, j) * size + taken.filter((t) => touch(p, t)).reduce((sum, t) => sum + (t.soft ? h * 3 : 1e5), 0);
+      if (cost < least) { least = cost; best = [p.x, p.y]; }
+    }
+  }
+  return must || least < 1e5 ? best : null;
+}
+
 /** Rooms with someone in them: a dot inside, or a sensor without dots that says yes. */
 export function occupiedShapes(shapes, dots, plainSensors) {
   const on = new Set();

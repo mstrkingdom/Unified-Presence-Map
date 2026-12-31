@@ -21,7 +21,7 @@ def found(home):
 def test_finds_each_sensor_once():
     specs, _ = found(FakeHome())
     assert {i: s["product"] for i, s in specs.items()} == {
-        "pro": "epp", "old": "epp", "fp300": "fp300", "radar": "fp400", "ecobee": "presence"}
+        "pro": "epp", "old": "epp", "fp300": "fp300", "radar": "fp400", "ecobee": "presence", "eco_room": "ecobee"}
     assert specs["radar"]["tracks"] and specs["pro"]["tracks"] and not specs["fp300"]["tracks"]
     assert specs["radar"]["refs"]["presence"] == "binary_sensor.aqara_spatial_multi_sensor_fp400_occupancy"
     assert specs["pro"]["refs"]["presence"] == f"binary_sensor.{PRO}_occupancy"
@@ -155,7 +155,7 @@ def test_live_stream_end_to_end(tmp_path):
                 assert "Presence Map" in await (await client.get("/")).text()
                 ws = await client.ws_connect("/ws")
                 first = await until(ws, lambda m: m["type"] == "sensors" and m["connected"])
-                assert first["imperial"] and len(first["sensors"]) == 5 and "refs" not in first["sensors"][0]
+                assert first["imperial"] and len(first["sensors"]) == 6 and "refs" not in first["sensors"][0]
 
                 await home.set(f"sensor.{PRO}_target_1_x", 1000 * MM)
                 await home.set(f"sensor.{PRO}_target_1_y", 2000 * MM)

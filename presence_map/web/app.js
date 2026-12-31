@@ -1,5 +1,5 @@
 import * as G from "./geometry.js";
-import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts } from "./catalog.js";
+import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts, techLine, techOf } from "./catalog.js";
 import { readSh3d, writeSh3d } from "./sh3d.js";
 import { format, parse } from "./units.js";
 
@@ -120,7 +120,7 @@ async function loadLayout() {
   S.layout = await response.json();
   normalise();
   Object.assign(S, { undo: [], redo: [], unsaved: false, problem: null, selected: null, draft: null });
-  if (!S.layout.floors.some((f) => f.id === S.floor)) S.floor = S.layout.floors[0].id;
+  if (!S.layout.floors.some((f) => f.id === S.floor)) S.floor = (S.layout.floors.find((f) => f.start) || S.layout.floors[0]).id;
   seedFloors();
   adoptAliases();
 }
@@ -231,7 +231,7 @@ function dotsOf(placed) {
 
 // --- drawing the map -------------------------------------------------------
 
-const layers = {};
+const layers = {}, labels = new Map(); // labels: how far each room's name now sits from the middle of the room
 const root = s("g");
 for (const name of ["grid", "rooms", "furniture", "zones", "coverage", "native", "walls", "doors", "names", "trails", "sensors", "dots", "handles"]) {
   root.append((layers[name] = s("g")));
@@ -254,11 +254,18 @@ function renderMap() {
     const [across, down] = Math.abs(Math.sin(G.rad(x.turn || 0))) > 0.7 ? [x.d, x.w] : [x.w, x.d];
     return down > across && x.name.length * 6 > across * S.view.scale;
   };
+  /** Zoomed out, a name that runs far past its piece only gets in the way. */
+  const fitsName = (x) => !x.hideLabel && x.name && x.name.length * 6 < Math.max(x.w, x.d) * S.view.scale * 1.4;
   const isSelected = (kind, id) => S.selected?.kind === kind && S.selected.id === id;
   const mark = (kind, id) => `${edit ? " movable" : ""}${isSelected(kind, id) ? " selected" : ""}`;
 
   layers.rooms.replaceChildren(...f.rooms.map((r) =>
-    s("polygon", { points: path(r.points), class: `room${mark("rooms", r.id)}`, "data-kind": "rooms", "data-id": r.id })));
+    s("polygon", { points: path(r.points), class: `room${r.drop > 0 ? " low" : ""}${mark("rooms", r.id)}`, "data-kind": "rooms", "data-id": r.id })),
+    // A step down: a line along the edge with short strokes on the lower side, as on a map of hills
+    ...G.steps(f.rooms, f.doors).map(({ a, b, low }) => {
+      const count = Math.max(1, Math.round(G.dist(a, b) / px(12))), at = (t, out) => `${a[0] + (b[0] - a[0]) * t + low[0] * out} ${a[1] + (b[1] - a[1]) * t + low[1] * out}`;
+      return s("path", { class: "drop", "stroke-width": px(1.5), d: `M${at(0, 0)}L${at(1, 0)}${Array.from({ length: count }, (_, i) => `M${at((i + 0.5) / count, 0)}L${at((i + 0.5) / count, px(6))}`).join("")}` });
+    }));
   layers.furniture.replaceChildren(...f.furniture.map((piece) => {
     const x = piece.fixed ? G.flush(piece, built(f)) : piece;
     // Built-in pieces are drawn like the walls; the line stays inside, so the size is right
@@ -268,7 +275,7 @@ function renderMap() {
       x.shape ? s("polygon", { points: path(G.outline({ ...x, w: x.w - line, d: x.d - line, arm: (x.arm || 66) - line })), "stroke-linejoin": "round", ...look })
         : s("rect", { x: (line - x.w) / 2, y: (line - x.d) / 2, width: x.w - line, height: x.d - line, rx: x.fixed ? 0 : 5, ...look }),
       ...(x.lines || []).map((l) => s("polyline", { points: path(l.map(([a, b]) => [(a - 0.5) * x.w, (b - 0.5) * x.d])), class: "step", "stroke-width": px(1) })),
-      text(x.name, x.shape === "corner" ? [(Math.min(x.arm || 66, x.w) - x.w) / 2, 0] : [0, 0], 11, "name sub", -(x.turn || 0) - (upright(x) ? 90 : 0)));
+      fitsName(x) && text(x.name, x.shape === "corner" ? [(Math.min(x.arm || 66, x.w) - x.w) / 2, 0] : [0, 0], 11, "name sub", -(x.turn || 0) - (upright(x) ? 90 : 0)));
   }));
   layers.zones.replaceChildren(...f.zones.map((z) =>
     s("polygon", { points: path(z.points), class: `zone${mark("zones", z.id)}`, "data-kind": "zones", "data-id": z.id })));
@@ -292,11 +299,28 @@ function renderMap() {
     const box = G.bounds(points);
     return Math.max(9, Math.min(15, (box.w * S.view.scale) / Math.max(4, name.length * 0.62)));
   };
+  // Keep room names clear of the names, and where it can the shapes, of the furniture; a name that was dragged stays put
+  const taken = f.furniture.flatMap((x) => {
+    const up = upright(x), across = px(x.name.length * 6.2 + 6), sideways = Math.abs(Math.sin(G.rad(x.turn || 0))) > 0.7;
+    return [fitsName(x) && { x: x.x, y: x.y, w: up ? px(15) : across, h: up ? across : px(15) },
+      { x: x.x, y: x.y, w: sideways ? x.d : x.w, h: sideways ? x.w : x.d, soft: true }].filter(Boolean);
+  });
+  labels.clear();
   layers.names.replaceChildren(
-    ...f.rooms.flatMap((r) => {
-      const at = G.labelPoint(r.points), size = nameScale(r.points, r.name);
-      return [text(r.name, at, size, "name"), edit && size > 11 && text(showArea(r.points), [at[0], at[1] + px(size + 3)], 11, "name sub")];
-    }).filter(Boolean),
+    ...f.rooms.filter((r) => !r.hideLabel).map((r) => {
+      const home = G.labelPoint(r.points), usual = nameScale(r.points, r.name), withArea = showArea(r.points);
+      const box = (size, area) => ({ size, area, w: px(Math.max(r.name.length * size * 0.56, area.length * 6) + 6), h: px(area ? size + 19 : size + 5) });
+      // In a cramped room the size goes first, then the letters shrink
+      const tries = [usual > 11 && box(usual, withArea), box(usual, ""), box(9, "")].filter(Boolean);
+      let at = r.label && [home[0] + r.label[0], home[1] + r.label[1]], use = tries[0];
+      for (const t of at ? [] : tries) if ((at = G.labelSpot(r.points, t.w, t.h, taken, t === tries.at(-1)))) { use = t; break; }
+      const { size, area, w, h } = use;
+      taken.push({ x: at[0], y: at[1], w, h });
+      labels.set(r.id, [at[0] - home[0], at[1] - home[1]]);
+      const up = area ? px((size + 3) / 2) : 0;
+      return s("g", {}, edit && S.tool === "select" && s("rect", { x: at[0] - w / 2, y: at[1] - h / 2, width: w, height: h, class: "label-hold movable", "data-kind": "label", "data-id": r.id }),
+        text(r.name, [at[0], at[1] - up], size, "name"), area && text(area, [at[0], at[1] + up], 11, "name sub"));
+    }),
     ...f.zones.map((z) => text(z.name, G.labelPoint(z.points), 11, "name sub")));
 
   layers.coverage.replaceChildren(...[...realSensors(f), ...plannedSensors(f)].map((p) => s("g", { class: `seen${p.model ? " planned" : ""}`, style: `--c:${p.color}`, "data-cover": p.id },
@@ -512,11 +536,15 @@ function renderTools() {
     h("button", { onclick: () => step("redo", "undo"), disabled: !S.redo.length }, "Redo"));
   let hint = "";
   if (S.tool === "place") hint = S.mode === "plan" ? `Click where you would put the ${CATALOG.find((m) => m.id === S.placing)?.name}. It snaps to walls and corners. Esc to cancel.` : `Click where ${S.sensors.get(S.placing)?.name || "the sensor"} is. It snaps to walls and corners.`;
-  else if (S.mode === "plan") hint = floor().planned.length ? "" : "Pick a sensor on the left to try it out. Nothing here changes your real sensors.";
+  else if (S.mode === "plan") hint = floor().planned.length ? "" : `Pick a sensor ${narrow.matches ? "below" : "on the left"} to try it out. Nothing here changes your real sensors.`;
   else if (S.mode === "edit") hint = S.draft?.points?.length ? "Click the next corner. Click the first one or press Enter to finish, Esc to cancel." : HINTS[S.tool] || "";
   else if (!floor().rooms.length) hint = "Nothing drawn on this floor yet. Press Edit to draw the first room.";
   $("hint").textContent = hint;
 }
+
+// The same width at which style.css puts the lists under the map
+const narrow = matchMedia("(max-width: 800px)");
+narrow.addEventListener("change", () => S.layout && renderTools());
 
 function pickTool(id) {
   S.tool = id; S.draft = null; S.placing = null;
@@ -545,6 +573,10 @@ function sensorRow(info) {
 
 const partText = (part) => `${show(part.range)}, ${Math.round(part.fov)}° wide`;
 
+const ANY = "Something else";
+/** What is inside a model, for when the pointer rests on it. */
+const aboutModel = (m) => [m.name, ...m.parts.map((part) => `\n${part.name}: ${techLine(part, m.maker !== ANY)}\n${techOf(part).how}`), ...(m.note ? [`\n${m.note}`] : [])].join("\n");
+
 function renderPlanbar() {
   const makers = [...new Set(CATALOG.map((m) => m.maker))], all = S.layout.floors.flatMap((f) => f.planned.map((p) => ({ p, f })));
   const open = new Map([...$("sidebar").querySelectorAll("details")].map((d) => [d.dataset.maker, d.open]));
@@ -561,8 +593,8 @@ function renderPlanbar() {
     h("h2", {}, "Sensors to try"),
     ...makers.map((maker) => {
       const node = h("details", { open: open.get(maker) ?? false }, h("summary", {}, maker), ...CATALOG.filter((m) => m.maker === maker).map((m) =>
-        h("button", { className: `sensor-row model${S.placing === m.id ? " on" : ""}`, "data-model": m.id, onclick: () => { S.tool = "place"; S.placing = m.id; S.selected = null; render(); } },
-          h("span", {}, m.name, ...m.parts.map((part) => h("small", {}, `${part.name}: ${partText(part)}`))), h("span", { className: "tag" }, "Try"))));
+        h("button", { className: `sensor-row model${S.placing === m.id ? " on" : ""}`, "data-model": m.id, title: aboutModel(m), onclick: () => { S.tool = "place"; S.placing = m.id; S.selected = null; render(); } },
+          h("span", {}, m.name, ...m.parts.map((part) => h("small", {}, `${part.name}: ${partText(part)}`, S.placing === m.id && h("small", { className: "how" }, techLine(part, m.maker !== ANY))))), h("span", { className: "tag" }, "Try"))));
       node.dataset.maker = maker;
       return node;
     }));
@@ -583,6 +615,7 @@ function renderSidebar() {
     ...lost.map(({ p, f }) => h("button", { className: "sensor-row", style: `--c:${p.color}`, onclick: () => { S.floor = f.id; S.selected = { kind: "sensors", id: p.id }; render(); } }, h("span", { className: "swatch" }), h("span", {}, p.name))),
     S.mode === "edit" && h("h2", {}, "This floor"),
     S.mode === "edit" && h("label", {}, h("span", {}, "Name"), h("input", { value: floor().name, maxLength: 40, onchange: (e) => change(() => { floor().name = e.target.value.trim() || "Floor"; }) })),
+    S.mode === "edit" && S.layout.floors.length > 1 && check("Open the map on this floor", Boolean(floor().start), (v) => { for (const f of S.layout.floors) f.start = v && f === floor() ? true : undefined; }),
     S.mode === "edit" && h("div", { className: "pair" },
       heightField("Ceiling height", floor().ceiling || null, (cm) => { floor().ceiling = cm; }, show(244)),
       heightField("Under a floor above", floor().ceilingUnder || null, (cm) => { floor().ceilingUnder = cm; }, show(floor().ceiling || 244))),
@@ -652,12 +685,12 @@ function angleField(label, value, apply) {
 }
 
 /** Heights are short, so a bare number is read as inches or centimetres. */
-function heightField(label, value, apply, placeholder = "", most = 2000) {
+function heightField(label, value, apply, placeholder = "", most = 2000, small = 20) {
   return h("label", {}, h("span", {}, label), h("input", { value: value ? show(value) : "", placeholder, onchange: (e) => {
     const typed = e.target.value.trim(), bare = /^\d+([.,]\d+)?$/.test(typed) ? Number(typed.replace(",", ".")) : 0;
-    const cm = bare >= 20 ? bare * (S.imperial ? 2.54 : 1) : typed ? parse(typed, S.imperial) : null;
+    const cm = bare >= small ? bare * (S.imperial ? 2.54 : 1) : typed ? parse(typed, S.imperial) : null;
     if (typed ? cm > 0 && cm <= most + 0.5 : placeholder) change(() => apply(cm));
-    else { renderInspector(); if (cm > most) notice(`That is above the ceiling, which is ${show(most)} high there.`); }
+    else { renderInspector(); if (cm > most) notice(small < 20 ? `The most is ${show(most)}.` : `That is above the ceiling, which is ${show(most)} high there.`); }
   } }));
 }
 
@@ -692,6 +725,8 @@ function partFields(it, part) {
   const guessed = (part.guess || []).filter((k) => !own[k]).map((k) => GUESSED[k]);
   return h("div", { className: "inner", "data-inner": part.id },
     check(part.name, shown, (v) => { const ids = shownParts(it, info).map((p) => p.id).filter((id) => id !== part.id); it.show = v ? [...ids, part.id] : ids; }),
+    techOf(part) && h("p", { className: "muted tech", title: techOf(part).how }, techLine(part, modelOf(it, info)?.maker !== ANY)),
+    techOf(part) && S.mode === "plan" && h("p", { className: "muted tech" }, techOf(part).how),
     shown && editing() && h("div", { className: "trio" },
       lengthField("Range", own.range || null, set("range"), show(shape.range)),
       degreesField(shape.ceiling ? "Side to side°" : "Width°", own.fov, shape.fov, set("fov")),
@@ -736,6 +771,8 @@ function removeSelected() {
   });
 }
 
+const labelCheck = (it) => check("Show its name", !it.hideLabel, (v) => { it.hideLabel = v ? undefined : true; });
+
 function renderInspector() {
   const it = item(), panel = $("inspector"), kind = S.selected?.kind;
   panel.hidden = !it;
@@ -775,6 +812,12 @@ function renderInspector() {
       fields.push(h("div", { className: "pair" }, lengthField("Across", b.w, stretch(0, b.x, b.w)), lengthField("Down", b.h, stretch(1, b.y, b.h))));
     }
     if (kind === "rooms") fields.push(heightField("Ceiling height", it.ceiling || null, (cm) => { it.ceiling = cm; }, show(G.ceilingAt(G.labelPoint(it.points), floor(), S.layout.floors))));
+    if (kind === "rooms") {
+      fields.push(heightField("Floor is lower by", it.drop || null, (cm) => { it.drop = cm || undefined; }, "Level", 300, 0.1));
+      fields.push(h("p", { className: "muted" }, "For a sunken room. Openings into it then show as a step."));
+      fields.push(check("Show its name and size", !it.hideLabel, (v) => { it.hideLabel = v ? undefined : true; }));
+      if (!it.hideLabel) fields.push(h("p", { className: "muted" }, "Drag the name on the map to move it."), it.label && h("button", { onclick: () => change(() => { it.label = undefined; }) }, "Put the name back"));
+    }
     fields.push(h("p", { className: "muted" }, "Drag the bar on a wall to move it; rooms that share the wall follow (hold Shift to move only this one). Drag a corner to move it. Double-click a bar to add a corner there, or a corner to remove it."));
   } else if (kind === "walls") {
     fields.push(h("p", { className: "muted" }, "Drag an end to move it."));
@@ -783,9 +826,9 @@ function renderInspector() {
       ...[["door", "Door"], ["opening", "Opening"], ["window", "Window"]].map(([v, t]) => h("option", { value: v, selected: (it.kind || "door") === v }, t)))));
     fields.push(lengthField("Width", it.width, (cm) => { it.width = cm; }));
   } else if (it.fixed) {
-    fields.push(nameField(it), check("Built in", true, (v) => { it.fixed = v; }), h("p", { className: "muted" }, "Part of the house, so it can't be moved or deleted by accident. Untick to change it."));
+    fields.push(nameField(it), check("Built in", true, (v) => { it.fixed = v; }), labelCheck(it), h("p", { className: "muted" }, "Part of the house, so it can't be moved or deleted by accident. Untick to change it."));
   } else {
-    fields.push(check("Built in", false, (v) => { it.fixed = v; }), nameField(it),
+    fields.push(check("Built in", false, (v) => { it.fixed = v; }), nameField(it), labelCheck(it),
       h("label", {}, h("span", {}, "Shape"), h("select", { onchange: (e) => change(() => { it.shape = e.target.value || undefined; }) },
         ...[["", "Rectangle"], ...Object.entries(G.SHAPES), ...(it.points ? [["custom", "As drawn"]] : [])].map(([v, t]) => h("option", { value: v, selected: (it.shape || "") === v }, t)))),
       it.shape === "corner" && lengthField("Counter depth", it.arm || 66, (cm) => { it.arm = cm; }),
@@ -840,6 +883,11 @@ function importPlan(floors) {
       let target = S.layout.floors.find((f) => f.name.trim().toLowerCase() === plan.name.trim().toLowerCase());
       if (!target) S.layout.floors.push((target = emptyFloor(plan.name)));
       const { name, ...parts } = plan;
+      for (const list of ["rooms", "furniture"]) {
+        // The names stay as you arranged them; pieces that share a name are told apart by their order
+        const before = Map.groupBy(target[list], (x) => x.name);
+        for (const x of parts[list]) { const old = before.get(x.name)?.shift(); if (old?.hideLabel) x.hideLabel = true; if (old?.label) x.label = old.label; }
+      }
       Object.assign(target, parts);
       if (plan === floors[0]) S.floor = target.id;
     }
@@ -911,6 +959,10 @@ svg.addEventListener("pointerdown", (e) => {
     drag = { ...start, type: S.tool };
   } else if (hit.handle) {
     drag = { ...start, type: hit.handle, index: Number(hit.index), original: JSON.parse(JSON.stringify(item())) };
+  } else if (hit.kind === "label") {
+    S.selected = { kind: "rooms", id: hit.id };
+    drag = { ...start, type: "label", original: labels.get(hit.id) };
+    render();
   } else if (hit.kind) {
     S.selected = { kind: hit.kind, id: hit.id };
     drag = item()?.fixed ? { ...start, type: "pan", pick: S.selected } : { ...start, type: "move", original: JSON.parse(JSON.stringify(item())) };
@@ -950,7 +1002,9 @@ svg.addEventListener("pointermove", (e) => {
   if (!it || drag.type === "door" || drag.type === "place") return;
   if (first) remember();
   const kind = S.selected.kind, o = drag.original, dx = at[0] - drag.at[0], dy = at[1] - drag.at[1];
-  if (drag.type === "move") {
+  if (drag.type === "label") {
+    it.label = [o[0] + dx, o[1] + dy];
+  } else if (drag.type === "move") {
     if (isSensor(kind)) {
       const hold = !e.altKey && G.snapSensor([o.x + dx, o.y + dy], built(), px(18));
       if (hold && it.mount !== "ceiling") Object.assign(it, { x: hold.x, y: hold.y, heading: hold.heading });
@@ -1153,8 +1207,16 @@ $("mode-plan").onclick = () => setMode("plan");
 $("view-buttons").onclick = (e) => {
   const r = svg.getBoundingClientRect(), what = e.target.dataset.view;
   if (what === "fit") fit();
+  else if (what === "names") { S.names = !S.names; try { localStorage.setItem("presence-map-names", S.names ? "" : "off"); } catch { /* private window */ } showNames(); }
   else if (what) zoom(what === "in" ? 1.3 : 1 / 1.3, r.left + r.width / 2, r.top + r.height / 2);
 };
+/** Names on or off is a choice of this screen, not of the map. */
+function showNames() {
+  svg.classList.toggle("no-names", !S.names);
+  $("view-buttons").querySelector("[data-view=names]").setAttribute("aria-pressed", S.names);
+}
+try { S.names = localStorage.getItem("presence-map-names") !== "off"; } catch { S.names = true; }
+showNames();
 new ResizeObserver(() => S.layout && renderMap()).observe(svg);
 addEventListener("beforeunload", (e) => { if (S.unsaved || S.saving) e.preventDefault(); });
 
