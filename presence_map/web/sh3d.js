@@ -1,7 +1,7 @@
 // Reads and writes Sweet Home 3D files (.sh3d): a zip with the plan in Home.xml.
 // That format also uses cm with y running down, so numbers go straight across.
 
-import { dist, nearestWall, sides, outline, SHAPES } from "./geometry.js";
+import { dist, nearestWall, sides, outline, SHAPES, triangles } from "./geometry.js";
 
 const MAX_XML = 60e6;
 const HEIGHT = 244, SLAB = 30, THICK = 11;
@@ -108,8 +108,8 @@ export function floorsOf(home, uid) {
       const kind = /window|fenêtre|fenster|ventana|finestra/.test(words) || num(el, "elevation") > 40 ? "window" : /opening|doorway|archway/.test(words) ? "opening" : "door";
       return [{ id: uid(), room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.max(20, num(el, "width", 80)), kind }];
     });
-    const furniture = on("pieceOfFurniture", level).filter((el) => num(el, "elevation") < 150 && num(el, "width") >= 15 && num(el, "depth") >= 15 && el.getAttribute("visible") !== "false")
-      .map((el) => ({ id: uid(), name: (el.getAttribute("name") || "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), w: num(el, "width"), d: num(el, "depth"), turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360, ...(el.getAttribute("movable") === "false" ? { fixed: true } : {}), ...shapeOf(el) }));
+    const furniture = on("pieceOfFurniture", level).filter((el) => num(el, "elevation") < 150 && ((num(el, "width") >= 15 && num(el, "depth") >= 15) || shapeOf(el).shape) && el.getAttribute("visible") !== "false")
+      .map((el) => ({ id: uid(), name: (el.getAttribute("name") ?? "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), w: num(el, "width"), d: num(el, "depth"), turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360, ...(el.getAttribute("movable") === "false" ? { fixed: true } : {}), ...shapeOf(el) }));
     return { name: level.name, elevation: level.elevation, rooms, walls, doors, furniture };
   }).filter((f) => f.rooms.length || f.walls.length || f.furniture.length);
 }
@@ -117,6 +117,15 @@ export function floorsOf(home, uid) {
 /** The shape we wrote ourselves. Other programs keep it in the 3D model, which is not read. */
 function shapeOf(el) {
   const own = Object.fromEntries([...el.getElementsByTagName("property")].map((p) => [p.getAttribute("name"), p.getAttribute("value")]));
+  if (own.presenceMapShape === "custom") {
+    // Only shares between 0 and 1 (a little over is fine), and not endless lists
+    const good = (list, least) => Array.isArray(list) && list.length >= least && list.length <= 300 && list.every((p) => Array.isArray(p) && p.length === 2 && p.every((v) => typeof v === "number" && Math.abs(v) < 3));
+    try {
+      const { points, lines } = JSON.parse(own.presenceMapDrawing);
+      if (good(points, 3)) return { shape: "custom", points, ...(Array.isArray(lines) && lines.length <= 300 && lines.every((l) => good(l, 2)) ? { lines } : {}) };
+    } catch { /* a damaged drawing falls back to a rectangle */ }
+    return {};
+  }
   if (!Object.hasOwn(SHAPES, own.presenceMapShape)) return {};
   const arm = Number.parseFloat(own.presenceMapArm);
   return { shape: own.presenceMapShape, ...(arm > 0 ? { arm } : {}) };
@@ -207,11 +216,11 @@ function model(boxes) {
   return `${lines.join("\n")}\n`;
 }
 
-/** An outline pulled up to a block. Every outline can be seen whole from its first corner, so a fan of triangles fills it. */
-function solid({ shape, w, d, arm }) {
-  const points = outline({ shape, w, d, arm }), n = points.length, lines = [];
+/** An outline pulled up to a block. */
+function solid(piece) {
+  const { w, d } = piece, points = outline(piece), n = points.length, lines = [];
   for (const y of [0, 1]) for (const p of points) lines.push(`v ${(p[0] / w + 0.5).toFixed(4)} ${y} ${(p[1] / d + 0.5).toFixed(4)}`);
-  for (let i = 1; i < n - 1; i++) lines.push(`f 1 ${i + 1} ${i + 2}`, `f ${n + 1} ${n + i + 2} ${n + i + 1}`);
+  for (const [a, b, c] of triangles(points)) lines.push(`f ${a + 1} ${b + 1} ${c + 1}`, `f ${n + a + 1} ${n + c + 1} ${n + b + 1}`);
   for (let i = 0; i < n; i++) { const j = (i + 1) % n; lines.push(`f ${i + 1} ${j + 1} ${n + j + 1} ${n + i + 1}`); }
   return `${lines.join("\n")}\n`;
 }
@@ -252,7 +261,7 @@ export function writeSh3d(floors, name = "Home") {
     for (const x of f.furniture) {
       const model = x.shape ? `shape${ids}` : "box";
       if (x.shape) models[model] = solid(x);
-      things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "true", x: x.x, y: x.y, angle: ((x.turn || 0) * Math.PI) / 180, width: x.w, depth: x.d, height: x.h || 75, movable: x.fixed ? "false" : undefined, model, ...(x.shape ? { backFaceShown: "true" } : {}) }, x.shape ? property("presenceMapShape", x.shape) + (x.arm ? property("presenceMapArm", x.arm) : "") : ""));
+      things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "true", x: x.x, y: x.y, angle: ((x.turn || 0) * Math.PI) / 180, width: x.w, depth: x.d, height: x.h || 75, movable: x.fixed ? "false" : undefined, model, ...(x.shape ? { backFaceShown: "true" } : {}) }, x.shape ? property("presenceMapShape", x.shape) + (x.arm ? property("presenceMapArm", x.arm) : "") + (x.points ? property("presenceMapDrawing", JSON.stringify({ points: x.points, lines: x.lines })) : "") : ""));
     }
     const lines = joinWalls(items).map((points) => ({ id: `wall${ids++}`, points }));
     const ends = lines.flatMap((w) => [{ w, end: 0 }, { w, end: 1 }]);

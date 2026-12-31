@@ -70,6 +70,8 @@ label.check > span { margin: 0; color: inherit; font-size: inherit; }
 .room.on { fill: var(--room-on); }
 .wall { stroke: var(--wall); stroke-linecap: round; }
 .furniture { fill: var(--furniture); stroke: var(--furniture-line); }
+.steps { fill: transparent; stroke: var(--muted); }
+.step { fill: none; stroke: var(--muted); pointer-events: none; }
 .fixture { fill: var(--room); stroke: var(--wall); }
 .door { stroke: var(--muted); fill: none; }
 .glass { stroke: #8fc7dd; }

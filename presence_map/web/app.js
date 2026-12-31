@@ -226,11 +226,12 @@ function renderMap() {
   layers.furniture.replaceChildren(...f.furniture.map((piece) => {
     const x = piece.fixed ? G.flush(piece, built(f)) : piece;
     // Built-in pieces are drawn like the walls; the line stays inside, so the size is right
-    const line = x.fixed ? Math.min(Math.max(5, px(1.5)), x.w / 3, x.d / 3) : 0;
-    const look = { class: `${x.fixed ? "fixture" : "furniture"}${x.fixed ? mark("furniture", x.id).replace(" movable", "") : mark("furniture", x.id)}`, "stroke-width": line || px(1), "data-kind": "furniture", "data-id": x.id };
+    const line = x.fixed && !x.lines ? Math.min(Math.max(3, px(1.5)), x.w / 3, x.d / 3) : 0;
+    const look = { class: `${x.lines ? "steps" : x.fixed ? "fixture" : "furniture"}${x.fixed ? mark("furniture", x.id).replace(" movable", "") : mark("furniture", x.id)}`, "stroke-width": line || px(1), "data-kind": "furniture", "data-id": x.id };
     return s("g", { transform: `translate(${x.x} ${x.y}) rotate(${x.turn || 0})` },
-      x.shape ? s("polygon", { points: path(G.outline({ ...x, w: x.w - line, d: x.d - line })), "stroke-linejoin": "round", ...look })
+      x.shape ? s("polygon", { points: path(G.outline({ ...x, w: x.w - line, d: x.d - line, arm: (x.arm || 66) - line })), "stroke-linejoin": "round", ...look })
         : s("rect", { x: (line - x.w) / 2, y: (line - x.d) / 2, width: x.w - line, height: x.d - line, rx: x.fixed ? 0 : 5, ...look }),
+      ...(x.lines || []).map((l) => s("polyline", { points: path(l.map(([a, b]) => [(a - 0.5) * x.w, (b - 0.5) * x.d])), class: "step", "stroke-width": px(1) })),
       text(x.name, x.shape === "corner" ? [(Math.min(x.arm || 66, x.w) - x.w) / 2, 0] : [0, 0], 11, "name sub", -(x.turn || 0) - (upright(x) ? 90 : 0)));
   }));
   layers.zones.replaceChildren(...f.zones.map((z) =>
@@ -639,7 +640,7 @@ function renderInspector() {
   } else {
     fields.push(check("Built in", false, (v) => { it.fixed = v; }), nameField(it),
       h("label", {}, h("span", {}, "Shape"), h("select", { onchange: (e) => change(() => { it.shape = e.target.value || undefined; }) },
-        ...[["", "Rectangle"], ...Object.entries(G.SHAPES)].map(([v, t]) => h("option", { value: v, selected: (it.shape || "") === v }, t)))),
+        ...[["", "Rectangle"], ...Object.entries(G.SHAPES), ...(it.points ? [["custom", "As drawn"]] : [])].map(([v, t]) => h("option", { value: v, selected: (it.shape || "") === v }, t)))),
       it.shape === "corner" && lengthField("Counter depth", it.arm || 66, (cm) => { it.arm = cm; }),
       h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
       angleField("Turn", it.turn || 0, (v) => { it.turn = v; }));

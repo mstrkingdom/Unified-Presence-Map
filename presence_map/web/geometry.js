@@ -238,13 +238,15 @@ export const SHAPES = { round: "Round or oval", capsule: "Capsule", half: "Round
 /**
  * Outline of a piece around its own middle, its back at the top. Curves become short straight sides.
  * A corner counter runs along the back and the left; `arm` is how deep it is.
+ * A custom piece brings its own points, as shares of its width and depth.
  */
-export function outline({ shape, w, d, arm = 66 }) {
+export function outline({ shape, w, d, arm = 66, points: drawn }) {
   const arc = (x, y, rx, ry, from, to) => {
     const steps = Math.max(4, Math.round(Math.abs(to - from) / 7.5));
     return Array.from({ length: steps + 1 }, (_, i) => { const a = rad(from + ((to - from) * i) / steps); return [x + rx * Math.cos(a), y + ry * Math.sin(a)]; });
   };
   let points = [[0, 0], [w, 0], [w, d], [0, d]];
+  if (shape === "custom" && drawn?.length > 2) return drawn.map(([x, y]) => [(x - 0.5) * w, (y - 0.5) * d]);
   if (shape === "round") points = arc(w / 2, d / 2, w / 2, d / 2, 0, 352.5);
   else if (shape === "capsule") {
     const k = Math.min(w, d) / 2;
@@ -264,7 +266,8 @@ export function outline({ shape, w, d, arm = 66 }) {
 }
 
 /** A built-in piece, stretched to the middle of the walls it stands against, so nothing shows in between. */
-export function flush(piece, items, reach = 20) {
+export function flush(piece, items, reach = 10) {
+  if (piece.shape === "custom") return piece;
   const turn = rad(piece.turn || 0), across = [Math.cos(turn), Math.sin(turn)], down = [-across[1], across[0]];
   const grow = (out, half, along, width) => {
     let best = null;
@@ -272,7 +275,7 @@ export function flush(piece, items, reach = 20) {
       const from = [a[0] - piece.x, a[1] - piece.y], to = [b[0] - piece.x, b[1] - piece.y], dot = (p, q) => p[0] * q[0] + p[1] * q[1];
       if (Math.abs(dot(from, out) - dot(to, out)) > 1) continue;
       const gap = dot(from, out) - half, [low, high] = [dot(from, along), dot(to, along)].sort((m, n) => m - n);
-      if (gap < -8 || gap > reach || Math.min(high, width) - Math.max(low, -width) < width) continue;
+      if (gap < -3 || gap > reach || Math.min(high, width) - Math.max(low, -width) < width) continue;
       if (best === null || Math.abs(gap) < Math.abs(best)) best = gap;
     }
     return best || 0;
@@ -280,5 +283,24 @@ export function flush(piece, items, reach = 20) {
   const { w, d } = piece, back = (v) => v.map((n) => -n);
   const right = grow(across, w / 2, down, d / 2), left = grow(back(across), w / 2, down, d / 2), front = grow(down, d / 2, across, w / 2), rear = grow(back(down), d / 2, across, w / 2);
   const dx = (right - left) / 2, dy = (front - rear) / 2;
-  return { ...piece, w: w + right + left, d: d + front + rear, x: piece.x + across[0] * dx + down[0] * dy, y: piece.y + across[1] * dx + down[1] * dy };
+  const arm = piece.shape === "corner" ? { arm: (piece.arm || 66) + (rear + left) / 2 } : {};
+  return { ...piece, ...arm, w: w + right + left, d: d + front + rear, x: piece.x + across[0] * dx + down[0] * dy, y: piece.y + across[1] * dx + down[1] * dy };
+}
+
+/** Triangles that fill a simple outline, as indexes of its points. */
+export function triangles(points) {
+  const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const way = Math.sign(points.reduce((sum, p, i) => { const q = points[(i + 1) % points.length]; return sum + p[0] * q[1] - q[0] * p[1]; }, 0)) || 1;
+  const left = points.map((_, i) => i), result = [];
+  while (left.length > 3) {
+    const ear = left.findIndex((b, i) => {
+      const a = left[(i + left.length - 1) % left.length], c = left[(i + 1) % left.length], [p, q, r] = [points[a], points[b], points[c]];
+      if (cross(p, q, r) * way <= 0) return false;
+      return !left.some((k) => k !== a && k !== b && k !== c && [cross(p, q, points[k]), cross(q, r, points[k]), cross(r, p, points[k])].every((v) => v * way >= 0));
+    });
+    const i = Math.max(0, ear);
+    if (ear >= 0) result.push([left[(i + left.length - 1) % left.length], left[i], left[(i + 1) % left.length]]);
+    left.splice(i, 1);
+  }
+  return [...result, left];
 }

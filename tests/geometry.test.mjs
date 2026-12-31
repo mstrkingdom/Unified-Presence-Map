@@ -92,3 +92,12 @@ test("a built-in piece reaches the wall it stands against, on either side of it"
   near([turned.x + turned.d / 2, turned.w], [400, 160]);
   near([G.flush({ x: 200, y: 150, w: 50, d: 50 }, rooms).w], [50]);
 });
+
+test("triangles fill an outline with inner corners exactly", () => {
+  const shapes = [[[0, 0], [6, 0], [6, 1], [1, 1], [1, 6], [0, 6]], [[0, 0], [4, 0], [4, 4], [2, 1], [0, 4]], G.outline({ shape: "corner", w: 200, d: 150, arm: 60 }), G.outline({ shape: "round", w: 90, d: 60 })];
+  for (const points of [...shapes, ...shapes.map((p) => [...p].reverse())]) {
+    const list = G.triangles(points);
+    assert.equal(list.length, points.length - 2);
+    near([list.reduce((sum, t) => sum + Math.abs(G.area(t.map((i) => points[i]))), 0)], [Math.abs(G.area(points))]);
+  }
+});
