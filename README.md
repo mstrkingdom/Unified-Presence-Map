@@ -12,6 +12,7 @@ One map of the whole house in the Home Assistant sidebar, with every presence se
 - Half walls and railings have their own height. A sensor looks over a half wall if it hangs higher, except for the floor right behind it, and straight through a railing. Exported to Sweet Home 3D they keep those heights, and an opening without a wall above it leaves no wall at all.
 - Doors count as closed and stop a view, openings let it through. For radar you can tick "sees through closed doors".
 - Mark outlets and light switches on the walls. Dashed ones come from a photo, faint dotted ones from a similar house, and a question mark means inferred.
+- Find out which breaker feeds each outlet and light in Circuits mode, with an energy monitor that measures each circuit. See below.
 - Try out sensors in Plan mode before you buy or move them: models from Aqara, Apollo, Everything Smart Home, Shelly, SwitchBot, SONOFF, Philips Hue, ecobee and Inovelli, or your own figures. Each shows the kind of sensor inside, with its chip and radar frequency where known. They are kept apart from your real sensors.
 - Watch tracked people move. Rooms and zones light up while someone is in them.
 - Zones stored on an Everything Presence Pro or Lite, or on an FP400, are drawn where they really are.
@@ -40,6 +41,17 @@ Each real sensor once. Home Assistant can keep several device entries for one se
 and it also lists apps and HACS downloads as devices. Entries that share an address or identifier are combined, and software
 and entries without presence or position entities are left out. An old entry whose entities still exist stays in the
 list as Offline until you delete that device in Home Assistant.
+
+## Which breaker feeds what
+
+Circuits mode needs an energy monitor with a sensor in watts for each breaker. Under Set up it can take the circuits and their
+names from Home Assistant's Energy dashboard. Then choose an outlet, switch on something big such as a hair dryer, and the breaker
+whose load jumps is offered to save. If only a main jumps, the outlet is on a breaker without a sensor.
+Lights use too little for that: switch them on and off twice in step with the page, or switch a breaker off and tick what went dark.
+The map colours each outlet by breaker, and the list can be downloaded as a spreadsheet (CSV).
+
+It follows the chosen sensors only while Circuits mode is open. Results are kept in the app's own data by each outlet's code,
+so they survive importing a new floorplan. Without a monitor for each breaker, only the last method works.
 
 ## What it changes in Home Assistant
 
