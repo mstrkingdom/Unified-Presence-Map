@@ -498,3 +498,20 @@ def ld2450_zones(refs: dict, states: dict) -> list[dict]:
                 if x0 != x1 and y0 != y1:
                     add(key, [[y0, -x0], [y0, -x1], [y1, -x1], [y1, -x0]])
     return zones
+
+
+WATTS = {"W": 1, "kW": 1000}
+
+
+def power_sensors(states: dict[str, dict], entities: list[dict], devices: list[dict]) -> list[dict]:
+    """Everything in Home Assistant that reports watts, with the device it belongs to. Reads what was already fetched."""
+    device_of = {e["entity_id"]: e.get("device_id") for e in entities}
+    names = {d["id"]: d.get("name_by_user") or d.get("name") or "" for d in devices}
+    found = []
+    for entity_id, state in states.items():
+        unit = state["a"].get("unit_of_measurement")
+        if entity_id.startswith("sensor.") and unit in WATTS:
+            device = device_of.get(entity_id)
+            found.append({"id": entity_id, "name": state["a"].get("friendly_name") or entity_id, "unit": unit,
+                          "device": device or "", "device_name": names.get(device, "")})
+    return sorted(found, key=lambda x: (x["device_name"], x["name"]))

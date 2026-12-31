@@ -38,6 +38,7 @@ DEVICES = [
     device("configurator", "Everything Presence Zone Configurator", "EverythingSmartHome", "Home Assistant App", None, [("hassio", "zones")], entry_type="service"),
     device("download", "Aqara FP400 (Matter)", "RAR", "integration", None, [("hacs", "1")], entry_type="service"),
     device("eco_room", "Bedroom", "ecobee", "ecobee Room Sensor", "bedroom", [("ecobee", "e")]),
+    device("meter", "Energy Monitor", "Example", "em", "garage", [("meter", "m")]),
     device("lamp", "Lamp", "Philips", "Hue", "kitchen", [("hue", "d")]),
 ]
 AREAS = [{"area_id": a, "name": n, "floor_id": f} for a, n, f in [
@@ -45,6 +46,14 @@ AREAS = [{"area_id": a, "name": n, "floor_id": f} for a, n, f in [
     ("bedroom", "Main Bedroom", "upper"), ("garage", "Garage", "garage")]]
 FLOORS = [{"floor_id": "upper", "name": "Upper", "level": 2}, {"floor_id": "lower", "name": "Lower", "level": 1},
           {"floor_id": "garage", "name": "Garage", "level": 0}, {"floor_id": "roof", "name": "Roof", "level": 3}]
+
+
+METER = {1: 564, 2: 0, 3: 4, 4: 0, 5: 352, 6: 408, 7: 855}
+NAMES = {1: "Phase A", 7: "Phase B", 2: "Microwave", 3: "Kitchen lights", 4: "Oven", 5: "Furnace", 6: "Unlabeled"}
+energy = lambda n: f"sensor.meter_channel_{n}_this_month_energy"  # noqa: E731
+PREFS = {"energy_sources": [{"type": "grid", "flow_from": [{"stat_energy_from": energy(1)}, {"stat_energy_from": energy(7)}]}],
+         "device_consumption": [{"stat_consumption": energy(n), "name": name, "included_in_stat": None if n in (1, 7) else energy(7)} for n, name in NAMES.items()]
+         + [{"stat_consumption": "sensor.x", "stat_rate": "sensor.extra_meter_channel_4_power_other_phase", "name": "Oven, phase B", "included_in_stat": energy(1)}]}
 
 
 class FakeHome:
@@ -103,6 +112,10 @@ class FakeHome:
         self.add("download", "update.aqara_fp400_matter_update", "off", "hacs")
         self.add("eco_room", "binary_sensor.bedroom_occupancy", "off", "ecobee", device_class="occupancy")
         self.add("lamp", "light.lamp", "on", "hue")
+        # An energy monitor as the Refoss one: a channel per circuit, generic names, two of them on the mains
+        for n, watts in METER.items():
+            self.add("meter", f"sensor.meter_channel_{n}_power", str(watts), "meter", name=f"channel {n}", unit_of_measurement="W", device_class="power", friendly_name=f"Energy Monitor channel_{n} power")
+        self.add(None, "sensor.extra_meter_channel_4_power_other_phase", "0", "template", unit_of_measurement="kW", friendly_name="Oven other phase")
 
     async def set(self, entity_id, state, **attributes):
         entry = self.states[entity_id]
@@ -137,6 +150,8 @@ class FakeHome:
             elif kind == "call_service":
                 self.calls.append((msg["domain"], msg["service"], msg["target"]["entity_id"]))
                 await self.set(msg["target"]["entity_id"], "on" if msg["service"] == "turn_on" else "off")
+            elif kind == "energy/get_prefs":
+                result = PREFS
             elif kind == "unsubscribe_events":
                 self.sockets[ws].pop(msg["subscription"], None)
             await ws.send_json({"id": msg["id"], "type": "result", "success": True, "result": result})

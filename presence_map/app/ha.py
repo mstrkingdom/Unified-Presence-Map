@@ -9,7 +9,7 @@ from typing import Any
 
 import aiohttp
 
-from .adapters import discover, snapshot, watched
+from .adapters import discover, power_sensors, snapshot, watched
 
 LOG = logging.getLogger("presence_map.ha")
 REGISTRY_EVENTS = ("device_registry_updated", "entity_registry_updated", "area_registry_updated",
@@ -35,6 +35,9 @@ class HomeAssistant:
         self._waiting: dict[int, asyncio.Future] = {}
         self._entity_sub: int | None = None
         self._rescan = asyncio.Event()
+        self.power: list[dict] = []  # everything that reports watts
+        self._watchers: dict[int, Callable[[dict], None]] = {}
+        self._ended: set[int] = set()  # a last event can still arrive after a watch ends
 
     def live(self, sensor_id: str) -> dict:
         return snapshot(self.specs[sensor_id], self.states)
@@ -58,6 +61,8 @@ class HomeAssistant:
                         if not future.done():
                             future.set_exception(ConnectionError("Home Assistant connection closed"))
                     self._waiting.clear()
+                    self._watchers.clear()
+                    self._ended.clear()
                     if was:
                         delay = 1
                     self.on_sensors()
@@ -96,6 +101,28 @@ class HomeAssistant:
         await self._ws.send_json({"id": number, "type": type_, **data})
         return await asyncio.wait_for(future, 30)
 
+    @property
+    def connection(self) -> object | None:
+        """The current connection once it is ready; a different object after every reconnect."""
+        return self._ws if self.connected else None
+
+    async def watch(self, entity_ids: list[str], on_event: Callable[[dict], None]) -> int:
+        """Follow some entities; Home Assistant then sends their changes by itself."""
+        number = self._next_id + 1
+        self._watchers[number] = on_event  # events can arrive right behind the result
+        try:
+            await self.command("subscribe_entities", entity_ids=entity_ids)
+        except BaseException:
+            self._watchers.pop(number, None)
+            self._ended.add(number)
+            raise
+        return number
+
+    async def unwatch(self, number: int) -> None:
+        self._watchers.pop(number, None)
+        self._ended.add(number)
+        await self.command("unsubscribe_events", subscription=number)
+
     def _receive(self, item: dict) -> None:
         if item.get("type") == "result":
             future = self._waiting.pop(item["id"], None)
@@ -107,7 +134,9 @@ class HomeAssistant:
         elif item.get("type") == "event":
             if item.get("id") == self._entity_sub:
                 self._entities(item["event"])
-            else:
+            elif item.get("id") in self._watchers:
+                self._watchers[item["id"]](item["event"])
+            elif item.get("id") not in self._ended:
                 self._rescan.set()
 
     async def _setup(self) -> None:
@@ -153,6 +182,7 @@ class HomeAssistant:
                 self._entity_sub = None
             if old is not None:
                 await self.command("unsubscribe_events", subscription=old)
+        self.power = power_sensors(now, entities, devices)
         self.connected, self.error = True, None
         LOG.info("%d presence sensors, watching %d entities", len(specs), len(wanted))
         self.on_sensors()

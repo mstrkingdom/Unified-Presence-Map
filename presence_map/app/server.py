@@ -10,6 +10,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from .circuits import Circuits
 from .ha import HomeAssistant
 from .store import Conflict, Store
 
@@ -32,6 +33,7 @@ class App:
         self.dirty: set[str] = set()
         self.sensors_changed = False
         self.ha = HomeAssistant(ha_url, token, self._sensors, self.dirty.add)
+        self.circuits = Circuits(self.ha, data / "circuits.json")
 
     def _sensors(self) -> None:
         self.sensors_changed = True
@@ -50,6 +52,7 @@ class App:
         app.router.add_get("/api/layout", self.get_layout)
         app.router.add_put("/api/layout", self.put_layout)
         app.router.add_post("/api/live_tracking", self.live_tracking)
+        self.circuits.routes(app)
         app.router.add_static("/web", WEB)
         app.cleanup_ctx.append(self.background)
         return app

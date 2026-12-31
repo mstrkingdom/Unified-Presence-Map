@@ -1,4 +1,5 @@
 import * as G from "./geometry.js";
+import { circuits } from "./circuits.js";
 import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts, techLine, techOf } from "./catalog.js";
 import { BASES, basisOf, ELECTRICS, readSh3d, refOf, writeSh3d } from "./sh3d.js";
 import { format, parse } from "./units.js";
@@ -50,12 +51,12 @@ const item = (sel = S.selected) => sel && floor()[sel.kind]?.find((i) => i.id ==
 /** Everything with a wall in it: rooms and loose walls. */
 const built = (f = floor()) => [...f.rooms, ...f.walls];
 const px = (n) => n / S.view.scale;
-const editing = () => S.mode !== "live";
+const editing = () => S.mode === "edit" || S.mode === "plan";
 /** Usual heights of outlets and switches, to the middle, in cm. */
 const HEIGHTS = { outlet: 38, switch: 122 };
 const isSensor = (kind) => kind === "sensors" || kind === "planned";
 /** The real sensors to draw. Planned ones only show in Plan mode, where the real ones can be left out. */
-const realSensors = (f = floor()) => (S.mode === "plan" && !S.showReal ? [] : f.sensors);
+const realSensors = (f = floor()) => ((S.mode === "plan" && !S.showReal) || S.mode === "circuits" ? [] : f.sensors);
 const plannedSensors = (f = floor()) => (S.mode === "plan" ? f.planned : []);
 
 // --- changes, undo and saving ----------------------------------------------
@@ -310,10 +311,13 @@ function renderMap() {
   // Usual symbols, just off the wall in the room they serve. Dashed: from a photo. Dotted and faint: only in a similar house. A question mark: inferred
   layers.electrics.replaceChildren(...f.electrics.map((x) => {
     const r = Math.max(px(6), Math.min(8, px(9))), h = G.rad(x.heading), at = [x.x + Math.cos(h) * (r + 5), x.y + Math.sin(h) * (r + 5)], shape = { class: `${isSelected("electrics", x.id) ? "selected" : ""}` };
-    return s("g", { class: `electric ${basisOf(x)}${edit ? " movable" : ""}`, "stroke-width": r / 5, transform: `translate(${at[0]} ${at[1]})`, "data-kind": "electrics", "data-id": x.id },
-      s("circle", { r: Math.max(r, px(edit ? 11 : 6)), fill: "transparent", stroke: "none" }),
-      x.kind === "switch" ? [s("rect", { x: -r, y: -r, width: 2 * r, height: 2 * r, rx: r / 3, ...shape }), s("text", { "font-size": r * 1.5, dy: "0.35em" }, basisOf(x) === "inferred" ? "?" : "S")]
-        : [s("circle", { r, ...shape }), basisOf(x) === "inferred" ? s("text", { "font-size": r * 1.5, dy: "0.35em" }, "?") : s("path", { d: `M${-r * 0.35} ${-r * 0.5}V${r * 0.5}M${r * 0.35} ${-r * 0.5}V${r * 0.5}`, fill: "none", "stroke-dasharray": "none" })],
+    const fed = S.mode === "circuits" && Circuits.look(x); // coloured by breaker, with its number
+    if (fed) shape.class = fed.selected ? "selected" : "";
+    const sign = (value) => s("text", { "font-size": r * (value.length > 2 ? 0.9 : value.length > 1 ? 1.2 : 1.5), dy: "0.35em" }, value);
+    return s("g", { class: `electric ${basisOf(x)}${fed?.text ? " fed" : ""}${edit ? " movable" : ""}`, "stroke-width": r / 5, transform: `translate(${at[0]} ${at[1]})`, style: fed ? `--electric:${fed.colour}` : "", "data-kind": "electrics", "data-id": x.id },
+      s("circle", { r: Math.max(r, px(fed ? 14 : edit ? 11 : 6)), fill: "transparent", stroke: "none" }),
+      x.kind === "switch" ? [s("rect", { x: -r, y: -r, width: 2 * r, height: 2 * r, rx: r / 3, ...shape }), sign(fed?.text || (basisOf(x) === "inferred" ? "?" : "S"))]
+        : [s("circle", { r, ...shape }), fed?.text || basisOf(x) === "inferred" ? sign(fed?.text || "?") : s("path", { d: `M${-r * 0.35} ${-r * 0.5}V${r * 0.5}M${r * 0.35} ${-r * 0.5}V${r * 0.5}`, fill: "none", "stroke-dasharray": "none" })],
       s("title", {}, `${x.name}, ${show(x.height ?? HEIGHTS[x.kind])} up\n${BASES[basisOf(x)]}${x.note ? `\n${x.note}` : ""}`));
   }));
   $("view-buttons").querySelector("[data-view=electrics]").hidden = !f.electrics.length;
@@ -536,6 +540,8 @@ function renderFloors() {
   $("mode-live").classList.toggle("on", S.mode === "live");
   $("mode-edit").classList.toggle("on", S.mode === "edit");
   $("mode-plan").classList.toggle("on", S.mode === "plan");
+  $("mode-circuits").classList.toggle("on", S.mode === "circuits");
+  document.body.classList.toggle("circuits", S.mode === "circuits");
 }
 
 function go(id) {
@@ -577,9 +583,14 @@ function pickTool(id) {
 }
 
 function setMode(mode) {
+  if (S.mode === "circuits" && mode !== "circuits") Circuits.leave();
+  const entering = mode === "circuits" && S.mode !== "circuits";
   S.mode = mode; S.tool = "select"; S.draft = null; S.placing = null;
-  if (mode === "plan" || S.selected?.kind !== "sensors") S.selected = null;
+  if (mode === "plan" || mode === "circuits" || S.selected?.kind !== "sensors") S.selected = null;
+  if (entering) Circuits.enter();
+  const before = svg.clientHeight;
   render();
+  if (svg.clientHeight !== before) fit(); // the map gets less room on a phone while testing
 }
 
 function sensorRow(info) {
@@ -625,6 +636,7 @@ function renderPlanbar() {
 }
 
 function renderSidebar() {
+  if (S.mode === "circuits") return Circuits.render();
   if (S.mode === "plan") return renderPlanbar();
   const all = [...S.sensors.values()], main = all.filter((x) => x.product !== "presence"), other = all.filter((x) => x.product === "presence");
   const open = $("sidebar").querySelector("details")?.open;
@@ -945,6 +957,12 @@ function normalise() {
   for (const f of S.layout.floors) { f.walls ??= []; f.planned ??= []; f.electrics ??= []; for (const x of f.electrics) x.ref = refOf(x); }
 }
 
+const Circuits = circuits({
+  h, fill, notice, render, show, floor, go, layout: () => S.layout,
+  move(p) { setMode("edit"); if (p.floorId !== floor().id) go(p.floorId); S.selected = { kind: "electrics", id: p.item.id }; render(); },
+  remove(p) { change(() => { const f = S.layout.floors.find((x) => x.id === p.floorId); f.electrics = f.electrics.filter((x) => x.id !== p.item.id); }); },
+});
+
 // --- pointer and keyboard --------------------------------------------------
 
 const toWorld = (e) => {
@@ -983,7 +1001,9 @@ svg.addEventListener("pointerdown", (e) => {
   if (pointers.size > 2) return;
   const at = toWorld(e), hit = e.target.closest?.("[data-handle],[data-kind]")?.dataset || {};
   const start = { at, client: [e.clientX, e.clientY], view: { ...S.view }, moved: false };
-  if (e.button === 1 || S.mode === "live") {
+  if (S.mode === "circuits") {
+    drag = { ...start, type: "pan", circuit: hit.kind === "electrics" && hit.id };
+  } else if (e.button === 1 || S.mode === "live") {
     drag = { ...start, type: "pan", pick: hit.kind === "sensors" ? { kind: "sensors", id: hit.id } : null };
   } else if (S.mode === "plan" && S.tool === "select" && !hit.handle && hit.kind !== "planned") {
     drag = { ...start, type: "pan", pick: null }; // the house itself stays put while planning
@@ -1113,6 +1133,7 @@ function pointerEnd(e) {
   const at = toWorld(e);
   if (d.type === "pan") {
     if (d.moved) return renderMap();
+    if (S.mode === "circuits") { const x = floor().electrics.find((i) => i.id === d.circuit); if (x) Circuits.pick(refOf(x)); return; }
     S.selected = d.pick;
     render();
   } else if (d.type === "draw") {
@@ -1246,6 +1267,7 @@ document.addEventListener("keydown", (e) => {
 $("mode-live").onclick = () => setMode("live");
 $("mode-edit").onclick = () => setMode("edit");
 $("mode-plan").onclick = () => setMode("plan");
+$("mode-circuits").onclick = () => setMode("circuits");
 $("view-buttons").onclick = (e) => {
   const r = svg.getBoundingClientRect(), what = e.target.dataset.view;
   if (what === "fit") fit();
