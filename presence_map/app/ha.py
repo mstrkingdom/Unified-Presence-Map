@@ -121,18 +121,17 @@ class HomeAssistant:
             try:
                 # Look again now and then: a sensor can come online long after Home Assistant started
                 await asyncio.wait_for(self._rescan.wait(), 300)
-                await asyncio.sleep(1.5)  # registries change in bursts
+                await asyncio.sleep(10)  # registries change in bursts, above all while Home Assistant starts
             except asyncio.TimeoutError:
                 pass
 
     async def _scan(self) -> None:
-        devices, entities, areas, floors, states = await asyncio.gather(
-            self.command("config/device_registry/list"),
-            self.command("config/entity_registry/list"),
-            self.command("config/area_registry/list"),
-            self.command("config/floor_registry/list"),
-            self.command("get_states"),
-        )
+        # One at a time: each is a list the Home Assistant page also loads, but there is no hurry
+        devices = await self.command("config/device_registry/list")
+        entities = await self.command("config/entity_registry/list")
+        areas = await self.command("config/area_registry/list")
+        floors = await self.command("config/floor_registry/list")
+        states = await self.command("get_states")
         now = {s["entity_id"]: {"s": s["state"], "a": s.get("attributes") or {}} for s in states}
         specs = {s["id"]: s for s in discover(devices, entities, areas, now)}
         wanted = set().union(*(watched(s) for s in specs.values())) if specs else set()
