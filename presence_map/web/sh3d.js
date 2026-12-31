@@ -1,7 +1,10 @@
 // Reads and writes Sweet Home 3D files (.sh3d): a zip with the plan in Home.xml.
 // That format also uses cm with y running down, so numbers go straight across.
 
-import { dist, nearestWall, sides, outline, SHAPES, triangles } from "./geometry.js";
+import { dist, norm, nearestWall, sides, outline, SHAPES, triangles } from "./geometry.js";
+
+/** Things on the walls that are neither furniture nor sensor. */
+export const ELECTRICS = { outlet: "Outlet", switch: "Light switch" };
 
 const MAX_XML = 60e6;
 const HEIGHT = 244, SLAB = 30, THICK = 11;
@@ -113,10 +116,14 @@ export function floorsOf(home, uid) {
       const kind = /window|fenêtre|fenster|ventana|finestra/.test(words) || num(el, "elevation") > 40 ? "window" : /opening|doorway|archway/.test(words) ? "opening" : "door";
       return [{ id: uid(), room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.max(20, num(el, "width", 80)), kind }];
     });
-    const furniture = on("pieceOfFurniture", level).filter((el) => num(el, "elevation") < 150 && ((num(el, "width") >= 15 && num(el, "depth") >= 15) || shapeOf(el).shape) && el.getAttribute("visible") !== "false")
+    const kindOf = (el) => [...el.children].find((c) => c.nodeName === "property" && c.getAttribute("name") === "presenceMapElectric")?.getAttribute("value");
+    const electrics = on("pieceOfFurniture", level).filter((el) => Object.hasOwn(ELECTRICS, kindOf(el))).map((el) => ({
+      id: uid(), kind: kindOf(el), name: (el.getAttribute("name") || ELECTRICS[kindOf(el)]).slice(0, 60), x: num(el, "x"), y: num(el, "y"),
+      heading: norm((num(el, "angle") * 180) / Math.PI + 90), height: num(el, "elevation") + 6, ...(own(el, "presenceMapGuess") ? { guess: true } : {}) }));
+    const furniture = on("pieceOfFurniture", level).filter((el) => !kindOf(el) && num(el, "elevation") < 150 && ((num(el, "width") >= 15 && num(el, "depth") >= 15) || shapeOf(el).shape) && el.getAttribute("visible") !== "false")
       .map((el) => ({ id: uid(), name: (el.getAttribute("name") ?? "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), w: num(el, "width"), d: num(el, "depth"), turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360, ...(el.getAttribute("movable") === "false" ? { fixed: true } : {}), ...shapeOf(el) }));
     const heights = Object.fromEntries(["ceiling", "ceilingUnder"].filter((k) => level[k]).map((k) => [k, level[k]]));
-    return { name: level.name, elevation: level.elevation, ...heights, rooms, walls, doors, furniture };
+    return { name: level.name, elevation: level.elevation, ...heights, rooms, walls, doors, furniture, ...(electrics.length ? { electrics } : {}) };
   }).filter((f) => f.rooms.length || f.walls.length || f.furniture.length);
 }
 
@@ -268,6 +275,10 @@ export function writeSh3d(floors, name = "Home") {
       const model = x.shape ? `shape${ids}` : "box";
       if (x.shape) models[model] = solid(x);
       things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "true", x: x.x, y: x.y, angle: ((x.turn || 0) * Math.PI) / 180, width: x.w, depth: x.d, height: x.h || 75, movable: x.fixed ? "false" : undefined, model, ...(x.shape ? { backFaceShown: "true" } : {}) }, x.shape ? property("presenceMapShape", x.shape) + (x.arm ? property("presenceMapArm", x.arm) : "") + (x.points ? property("presenceMapDrawing", JSON.stringify({ points: x.points, lines: x.lines })) : "") : ""));
+    }
+    for (const x of f.electrics || []) {
+      things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "false", x: x.x, y: x.y, angle: ((norm(x.heading - 90) + 360) % 360) * (Math.PI / 180), elevation: Math.max(0, (x.height ?? (x.kind === "switch" ? 122 : 38)) - 6), width: 7, depth: 13, height: 12, movable: "false", model: "box" },
+        property("presenceMapElectric", x.kind) + (x.guess ? property("presenceMapGuess", 1) : "")));
     }
     const lines = joinWalls(items).map((points) => ({ id: `wall${ids++}`, points }));
     const ends = lines.flatMap((w) => [{ w, end: 0 }, { w, end: 1 }]);

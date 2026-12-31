@@ -20,6 +20,7 @@ test("sensors snap flat to walls and diagonally into corners, looking inwards", 
   assert.equal(G.snapSensor([200, 292], [r], 20).heading, -90);
   const c = G.snapSensor([5, 6], [r], 20);
   assert.ok(c.corner && Math.abs(c.heading - 45) < 0.01);
+  assert.deepEqual(G.snapSensor([12, 4], [r], 20, false), { x: 12, y: 0, heading: 90, corner: false }, "an outlet beside a corner stays on its wall");
   assert.equal(G.snapSensor([200, 150], [r], 20), null);
   // On a shared wall the pointer's own room decides which way it looks
   const other = room("b", 400, 0, 400, 300);

@@ -1,11 +1,11 @@
 import * as G from "./geometry.js";
 import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts, techLine, techOf } from "./catalog.js";
-import { readSh3d, writeSh3d } from "./sh3d.js";
+import { ELECTRICS, readSh3d, writeSh3d } from "./sh3d.js";
 import { format, parse } from "./units.js";
 
 const COLORS = ["#0f8a5f", "#d9622b", "#2f6fd0", "#b8349a", "#a07c00", "#0a8fa3", "#c93545", "#6a58d6"];
 const PEOPLE = new Set(["person", "child", "unknown"]);
-const LISTS = ["rooms", "walls", "doors", "furniture", "zones", "sensors", "planned"];
+const LISTS = ["rooms", "walls", "doors", "furniture", "zones", "sensors", "planned", "electrics"];
 const $ = (id) => document.getElementById(id);
 const svg = $("map");
 
@@ -45,12 +45,14 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const path = (points) => points.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
 const show = (cm) => format(cm, S.imperial);
 const floor = () => S.layout.floors.find((f) => f.id === S.floor) || S.layout.floors[0];
-const emptyFloor = (name) => ({ id: uid(), name, rooms: [], walls: [], doors: [], furniture: [], zones: [], sensors: [], planned: [] });
+const emptyFloor = (name) => ({ id: uid(), name, rooms: [], walls: [], doors: [], furniture: [], zones: [], sensors: [], planned: [], electrics: [] });
 const item = (sel = S.selected) => sel && floor()[sel.kind]?.find((i) => i.id === sel.id);
 /** Everything with a wall in it: rooms and loose walls. */
 const built = (f = floor()) => [...f.rooms, ...f.walls];
 const px = (n) => n / S.view.scale;
 const editing = () => S.mode !== "live";
+/** Usual heights of outlets and switches, to the middle, in cm. */
+const HEIGHTS = { outlet: 38, switch: 122 };
 const isSensor = (kind) => kind === "sensors" || kind === "planned";
 /** The real sensors to draw. Planned ones only show in Plan mode, where the real ones can be left out. */
 const realSensors = (f = floor()) => (S.mode === "plan" && !S.showReal ? [] : f.sensors);
@@ -233,7 +235,7 @@ function dotsOf(placed) {
 
 const layers = {}, labels = new Map(); // labels: how far each room's name now sits from the middle of the room
 const root = s("g");
-for (const name of ["grid", "rooms", "furniture", "zones", "coverage", "native", "walls", "doors", "names", "trails", "sensors", "dots", "handles"]) {
+for (const name of ["grid", "rooms", "furniture", "zones", "coverage", "native", "walls", "doors", "electrics", "names", "trails", "sensors", "dots", "handles"]) {
   root.append((layers[name] = s("g")));
 }
 svg.append(root);
@@ -294,6 +296,17 @@ function renderMap() {
       s("line", { ...line, stroke: "transparent", "stroke-width": Math.max(24, px(16)), class: edit ? "movable" : "", "data-kind": "doors", "data-id": d.id }),
     ].filter(Boolean);
   }));
+
+  // Usual symbols, just off the wall in the room they serve; a dashed one has not been measured
+  layers.electrics.replaceChildren(...f.electrics.map((x) => {
+    const r = Math.max(px(6), Math.min(8, px(9))), h = G.rad(x.heading), at = [x.x + Math.cos(h) * (r + 5), x.y + Math.sin(h) * (r + 5)], shape = { class: `${isSelected("electrics", x.id) ? "selected" : ""}` };
+    return s("g", { class: `electric${x.guess ? " guess" : ""}${edit ? " movable" : ""}`, "stroke-width": r / 5, transform: `translate(${at[0]} ${at[1]})`, "data-kind": "electrics", "data-id": x.id },
+      s("circle", { r: Math.max(r, px(edit ? 11 : 6)), fill: "transparent", stroke: "none" }),
+      x.kind === "switch" ? [s("rect", { x: -r, y: -r, width: 2 * r, height: 2 * r, rx: r / 3, ...shape }), s("text", { "font-size": r * 1.5, dy: "0.35em" }, "S")]
+        : [s("circle", { r, ...shape }), s("path", { d: `M${-r * 0.35} ${-r * 0.5}V${r * 0.5}M${r * 0.35} ${-r * 0.5}V${r * 0.5}`, fill: "none", "stroke-dasharray": "none" })],
+      s("title", {}, `${x.name}, ${show(x.height ?? HEIGHTS[x.kind])} up${x.guess ? " (estimated)" : ""}`));
+  }));
+  $("view-buttons").querySelector("[data-view=electrics]").hidden = !f.electrics.length;
 
   const nameScale = (points, name) => {
     const box = G.bounds(points);
@@ -520,11 +533,12 @@ function go(id) {
   render(); fit();
 }
 
-const TOOLS = [["select", "Select"], ["room", "Room"], ["door", "Door"], ["furniture", "Furniture"], ["zone", "Zone"]];
+const TOOLS = [["select", "Select"], ["room", "Room"], ["door", "Door"], ["furniture", "Furniture"], ["zone", "Zone"], ["electric", "Outlet"]];
 const HINTS = {
   room: "Drag to draw a rectangular room, or click each corner and finish on the first one.",
   zone: "Drag to draw a zone, or click each corner and finish on the first one.",
   door: "Click a wall to put a door or opening in it.",
+  electric: "Click a wall to put an outlet or light switch on it, on the side of the room it serves.",
   furniture: "Drag to draw a piece of furniture.",
 };
 
@@ -825,6 +839,11 @@ function renderInspector() {
     fields.push(h("label", {}, h("span", {}, "Kind"), h("select", { onchange: (e) => change(() => { it.kind = e.target.value; }) },
       ...[["door", "Door"], ["opening", "Opening"], ["window", "Window"]].map(([v, t]) => h("option", { value: v, selected: (it.kind || "door") === v }, t)))));
     fields.push(lengthField("Width", it.width, (cm) => { it.width = cm; }));
+  } else if (kind === "electrics") {
+    fields.push(h("label", {}, h("span", {}, "Kind"), h("select", { onchange: (e) => change(() => { if (it.name === ELECTRICS[it.kind]) it.name = ELECTRICS[e.target.value]; it.kind = e.target.value; }) },
+      ...Object.entries(ELECTRICS).map(([v, t]) => h("option", { value: v, selected: it.kind === v }, t)))), nameField(it),
+      heightField("Height to its middle", it.height || null, (cm) => { it.height = cm || undefined; }, show(HEIGHTS[it.kind])),
+      check("Estimated, not measured", Boolean(it.guess), (v) => { it.guess = v ? true : undefined; }));
   } else if (it.fixed) {
     fields.push(nameField(it), check("Built in", true, (v) => { it.fixed = v; }), labelCheck(it), h("p", { className: "muted" }, "Part of the house, so it can't be moved or deleted by accident. Untick to change it."));
   } else {
@@ -835,7 +854,7 @@ function renderInspector() {
       h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
       angleField("Turn", it.turn || 0, (v) => { it.turn = v; }));
   }
-  const title = { rooms: "Room", zones: "Zone", walls: "Wall", doors: { window: "Window", opening: "Opening" }[it.kind] || "Door", furniture: it.fixed ? "Built in" : "Furniture" }[kind];
+  const title = { electrics: "On the wall", rooms: "Room", zones: "Zone", walls: "Wall", doors: { window: "Window", opening: "Opening" }[it.kind] || "Door", furniture: it.fixed ? "Built in" : "Furniture" }[kind];
   fill(panel, h("h2", {}, title), ...fields, h("div", { className: "actions" }, close, !it.fixed && removeButton()));
 }
 
@@ -871,7 +890,7 @@ function upload() {
 function loadBackup(content) {
   let data;
   try { data = JSON.parse(content); } catch { data = null; }
-  if (!Array.isArray(data?.floors) || !data.floors.length || !data.floors.every((f) => LISTS.every((k) => k === "walls" || k === "planned" || Array.isArray(f[k])))) throw new Error("It is not a map backup.");
+  if (!Array.isArray(data?.floors) || !data.floors.length || !data.floors.every((f) => LISTS.every((k) => k === "walls" || k === "planned" || k === "electrics" || Array.isArray(f[k])))) throw new Error("It is not a map backup.");
   change(() => { S.layout.floors = data.floors; normalise(); S.floor = data.floors[0].id; S.selected = null; });
 }
 
@@ -906,7 +925,7 @@ function notice(content) {
 
 /** Maps saved by older versions have no loose walls or planned sensors. */
 function normalise() {
-  for (const f of S.layout.floors) { f.walls ??= []; f.planned ??= []; }
+  for (const f of S.layout.floors) { f.walls ??= []; f.planned ??= []; f.electrics ??= []; }
 }
 
 // --- pointer and keyboard --------------------------------------------------
@@ -955,7 +974,7 @@ svg.addEventListener("pointerdown", (e) => {
     drag = null;
   } else if (S.tool === "room" || S.tool === "zone" || S.tool === "furniture") {
     drag = { ...start, type: "draw", from: snap(at, e.altKey, null, S.draft?.points?.at(-1)) };
-  } else if (S.tool === "door" || S.tool === "place") {
+  } else if (S.tool === "door" || S.tool === "electric" || S.tool === "place") {
     drag = { ...start, type: S.tool };
   } else if (hit.handle) {
     drag = { ...start, type: hit.handle, index: Number(hit.index), original: JSON.parse(JSON.stringify(item())) };
@@ -999,13 +1018,16 @@ svg.addEventListener("pointermove", (e) => {
     else S.draft = { box: [drag.from, snap(at, e.altKey)] };
     return drawHandles();
   }
-  if (!it || drag.type === "door" || drag.type === "place") return;
+  if (!it || ["door", "electric", "place"].includes(drag.type)) return;
   if (first) remember();
   const kind = S.selected.kind, o = drag.original, dx = at[0] - drag.at[0], dy = at[1] - drag.at[1];
   if (drag.type === "label") {
     it.label = [o[0] + dx, o[1] + dy];
   } else if (drag.type === "move") {
-    if (isSensor(kind)) {
+    if (kind === "electrics") {
+      const hold = G.snapSensor([o.x + dx, o.y + dy], built(), px(40), false);
+      if (hold) Object.assign(it, { x: hold.x, y: hold.y, heading: hold.heading });
+    } else if (isSensor(kind)) {
       const hold = !e.altKey && G.snapSensor([o.x + dx, o.y + dy], built(), px(18));
       if (hold && it.mount !== "ceiling") Object.assign(it, { x: hold.x, y: hold.y, heading: hold.heading });
       else Object.assign(it, { x: o.x + dx, y: o.y + dy });
@@ -1037,7 +1059,7 @@ svg.addEventListener("pointermove", (e) => {
       const alone = kind === "zones" || e.shiftKey, edge = G.edges(o.points)[drag.index];
       const mates = G.wallMates(alone ? [o] : built(), edge);
       drag.mates = { normal: mates.normal, start: edge[0], corners: mates.corners.map((c) => ({ ...c, from: [...(alone ? it : built().find((x) => x.id === c.id)).points[c.index]] })),
-        sensors: alone ? [] : [...floor().sensors, ...floor().planned].filter((p) => mates.within([p.x, p.y])).map((p) => ({ p, from: [p.x, p.y] })) };
+        sensors: alone ? [] : [...floor().sensors, ...floor().planned, ...floor().electrics].filter((p) => mates.within([p.x, p.y])).map((p) => ({ p, from: [p.x, p.y] })) };
     }
     const { normal: [nx, ny], start, corners, sensors } = drag.mates;
     const goal = snap([start[0] + dx, start[1] + dy], e.altKey), by = (goal[0] - start[0]) * nx + (goal[1] - start[1]) * ny;
@@ -1087,6 +1109,9 @@ function pointerEnd(e) {
   } else if (d.type === "door") {
     const wall = G.nearestWall(at, built());
     if (wall && wall.away < px(20)) add("doors", { room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.min(80, G.dist(...wall.edge)) }, true);
+  } else if (d.type === "electric") {
+    const hold = G.snapSensor(at, built(), Math.max(px(24), 40), false);
+    if (hold) add("electrics", { kind: "outlet", name: ELECTRICS.outlet, x: hold.x, y: hold.y, heading: hold.heading }, true);
   } else if (d.type === "place") {
     placeSensor(at, e.altKey);
   } else if (d.moved) changed();
@@ -1207,16 +1232,19 @@ $("mode-plan").onclick = () => setMode("plan");
 $("view-buttons").onclick = (e) => {
   const r = svg.getBoundingClientRect(), what = e.target.dataset.view;
   if (what === "fit") fit();
-  else if (what === "names") { S.names = !S.names; try { localStorage.setItem("presence-map-names", S.names ? "" : "off"); } catch { /* private window */ } showNames(); }
+  else if (what in SHOWN) { SHOWN[what] = !SHOWN[what]; try { localStorage.setItem(`presence-map-${what}`, SHOWN[what] ? "" : "off"); } catch { /* private window */ } showLayers(); }
   else if (what) zoom(what === "in" ? 1.3 : 1 / 1.3, r.left + r.width / 2, r.top + r.height / 2);
 };
-/** Names on or off is a choice of this screen, not of the map. */
-function showNames() {
-  svg.classList.toggle("no-names", !S.names);
-  $("view-buttons").querySelector("[data-view=names]").setAttribute("aria-pressed", S.names);
+/** What to leave out is a choice of this screen, not of the map. */
+const SHOWN = { names: true, electrics: true };
+function showLayers() {
+  for (const [what, on] of Object.entries(SHOWN)) {
+    svg.classList.toggle(`no-${what}`, !on);
+    $("view-buttons").querySelector(`[data-view=${what}]`).setAttribute("aria-pressed", on);
+  }
 }
-try { S.names = localStorage.getItem("presence-map-names") !== "off"; } catch { S.names = true; }
-showNames();
+try { for (const what in SHOWN) SHOWN[what] = localStorage.getItem(`presence-map-${what}`) !== "off"; } catch { /* private window */ }
+showLayers();
 new ResizeObserver(() => S.layout && renderMap()).observe(svg);
 addEventListener("beforeunload", (e) => { if (S.unsaved || S.saving) e.preventDefault(); });
 

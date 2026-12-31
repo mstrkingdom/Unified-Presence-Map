@@ -74,8 +74,8 @@ export function inward(room, seg) {
   return norm(((inside(probe, room.points) ? left : left - Math.PI) * 180) / Math.PI);
 }
 
-/** Where a sensor goes when dropped near a wall or corner: flat on it, looking into the room. */
-export function snapSensor(point, rooms, reach) {
+/** Where a sensor goes when dropped near a wall or corner: flat on it, looking into the room. Outlets skip the corners. */
+export function snapSensor(point, rooms, reach, corners = true) {
   // Prefer the wall of the room the pointer is in: neighbours share a wall but look the other way
   const home = rooms.filter((r) => inside(point, r.points));
   const wall = nearestWall(point, home.length ? home : rooms);
@@ -86,7 +86,7 @@ export function snapSensor(point, rooms, reach) {
     const square = inward(room, seg), side = Math.cos(rad(square)) * (point[0] - wall.at[0]) + Math.sin(rad(square)) * (point[1] - wall.at[1]);
     return { x: wall.at[0], y: wall.at[1], heading: side < 0 ? norm(square + 180) : square, corner: false };
   }
-  for (const [corner, other] of [[edge[0], (seg + room.points.length - 1) % room.points.length], [edge[1], (seg + 1) % room.points.length]]) {
+  if (corners) for (const [corner, other] of [[edge[0], (seg + room.points.length - 1) % room.points.length], [edge[1], (seg + 1) % room.points.length]]) {
     if (dist(wall.at, corner) <= reach) {
       const p = rad(inward(room, seg)), q = rad(inward(room, other));
       const x = Math.cos(p) + Math.cos(q), y = Math.sin(p) + Math.sin(q);
