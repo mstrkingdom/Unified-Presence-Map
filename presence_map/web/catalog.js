@@ -35,6 +35,10 @@ export const CATALOG = [
   { id: "hue-motion", maker: "Philips Hue", name: "Philips Hue motion sensor", parts: [pir({ fov: 100, range: 500, guess: ["vfov"] })], source: "https://www.bhphotovideo.com/c/product/1302358-REG/philips_464602_hue_motion_sensor_detector.html" },
   { id: "ecobee", maker: "ecobee", name: "ecobee SmartSensor", parts: [pir({ fov: 140, vfov: 100, range: 600 })],
     source: "https://www.ecobee.com/en-us/sensors/smart-temperature-occupancy-sensor/", note: "Also measures temperature. ecobee gives these figures for the SmartSensor; the older room sensor may see less." },
+  ...[["inovelli-blue", "Inovelli Blue mmWave Dimmer (Zigbee)", "https://help.inovelli.com/en/articles/8807172-blue-series-mmwave-presence-dimmer-switch-manual"],
+    ["inovelli-red", "Inovelli Red mmWave Dimmer (Z-Wave)", "https://help.inovelli.com/en/articles/8808909-red-series-mmwave-presence-dimmer-switch-manual"]].map(([id, name, source]) => ({
+    id, maker: "Inovelli", name, height: 122, parts: [radar({ ...(id === "inovelli-blue" ? { name: "Tracking radar" } : {}), guess: ["fov", "vfov"] })], source,
+    note: `A wall switch, so it starts at switch height, looking straight out. Inovelli gives the 6 m range but no angles. The width is the 120° its users go by; some see it reach about 150°.${id === "inovelli-red" ? " It tracks positions too, but they do not reach Home Assistant over Z-Wave yet." : ""}` })),
   { id: "any-radar", maker: "Something else", name: "Any mmWave sensor", parts: [radar({ guess: ["fov", "vfov", "range"] })] },
   { id: "any-pir", maker: "Something else", name: "Any infrared motion sensor", parts: [pir({ guess: ["fov", "vfov", "range"] })] },
 ];

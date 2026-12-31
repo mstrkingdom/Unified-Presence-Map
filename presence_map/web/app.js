@@ -1170,7 +1170,7 @@ function placeSensor(at, free) {
   change(() => {
     const spot = { x: hold ? hold.x : at[0], y: hold ? hold.y : at[1], heading: hold ? hold.heading : 90, color, ...(ceiling ? { mount: "ceiling" } : {}) };
     const same = plan ? S.layout.floors.flatMap((f) => f.planned).filter((p) => p.model === plan.id).length : 0;
-    const added = plan ? { id: uid(), model: plan.id, name: `${plan.name}${same ? ` ${same + 1}` : ""}`, ...spot } : { id: info.id, name: info.name, product: info.product, profile: info.profile, ...spot };
+    const added = plan ? { id: uid(), model: plan.id, ...(plan.height ? { height: plan.height } : {}), name: `${plan.name}${same ? ` ${same + 1}` : ""}`, ...spot } : { id: info.id, name: info.name, product: info.product, profile: info.profile, ...spot };
     floor()[plan ? "planned" : "sensors"].push(added);
     S.selected = { kind: plan ? "planned" : "sensors", id: added.id }; S.tool = "select"; S.placing = null;
   });
