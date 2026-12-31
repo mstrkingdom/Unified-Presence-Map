@@ -1,5 +1,5 @@
 name: Presence Map
-version: "0.7.5"
+version: "0.7.6"
 slug: presence_map
 description: Draw your whole house and watch every presence sensor on it, whatever the brand.
 arch:
