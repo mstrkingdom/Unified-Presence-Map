@@ -1,6 +1,6 @@
 import * as G from "./geometry.js";
 import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts, techLine, techOf } from "./catalog.js";
-import { ELECTRICS, readSh3d, writeSh3d } from "./sh3d.js";
+import { BASES, basisOf, ELECTRICS, readSh3d, writeSh3d } from "./sh3d.js";
 import { format, parse } from "./units.js";
 
 const COLORS = ["#0f8a5f", "#d9622b", "#2f6fd0", "#b8349a", "#a07c00", "#0a8fa3", "#c93545", "#6a58d6"];
@@ -297,14 +297,14 @@ function renderMap() {
     ].filter(Boolean);
   }));
 
-  // Usual symbols, just off the wall in the room they serve; a dashed one has not been measured
+  // Usual symbols, just off the wall in the room they serve. Dashed: from a photo. Dotted and faint: only in a similar house. A question mark: inferred
   layers.electrics.replaceChildren(...f.electrics.map((x) => {
     const r = Math.max(px(6), Math.min(8, px(9))), h = G.rad(x.heading), at = [x.x + Math.cos(h) * (r + 5), x.y + Math.sin(h) * (r + 5)], shape = { class: `${isSelected("electrics", x.id) ? "selected" : ""}` };
-    return s("g", { class: `electric${x.guess ? " guess" : ""}${edit ? " movable" : ""}`, "stroke-width": r / 5, transform: `translate(${at[0]} ${at[1]})`, "data-kind": "electrics", "data-id": x.id },
+    return s("g", { class: `electric ${basisOf(x)}${edit ? " movable" : ""}`, "stroke-width": r / 5, transform: `translate(${at[0]} ${at[1]})`, "data-kind": "electrics", "data-id": x.id },
       s("circle", { r: Math.max(r, px(edit ? 11 : 6)), fill: "transparent", stroke: "none" }),
-      x.kind === "switch" ? [s("rect", { x: -r, y: -r, width: 2 * r, height: 2 * r, rx: r / 3, ...shape }), s("text", { "font-size": r * 1.5, dy: "0.35em" }, "S")]
-        : [s("circle", { r, ...shape }), s("path", { d: `M${-r * 0.35} ${-r * 0.5}V${r * 0.5}M${r * 0.35} ${-r * 0.5}V${r * 0.5}`, fill: "none", "stroke-dasharray": "none" })],
-      s("title", {}, `${x.name}, ${show(x.height ?? HEIGHTS[x.kind])} up${x.guess ? " (estimated)" : ""}`));
+      x.kind === "switch" ? [s("rect", { x: -r, y: -r, width: 2 * r, height: 2 * r, rx: r / 3, ...shape }), s("text", { "font-size": r * 1.5, dy: "0.35em" }, basisOf(x) === "inferred" ? "?" : "S")]
+        : [s("circle", { r, ...shape }), basisOf(x) === "inferred" ? s("text", { "font-size": r * 1.5, dy: "0.35em" }, "?") : s("path", { d: `M${-r * 0.35} ${-r * 0.5}V${r * 0.5}M${r * 0.35} ${-r * 0.5}V${r * 0.5}`, fill: "none", "stroke-dasharray": "none" })],
+      s("title", {}, `${x.name}, ${show(x.height ?? HEIGHTS[x.kind])} up\n${BASES[basisOf(x)]}${x.note ? `\n${x.note}` : ""}`));
   }));
   $("view-buttons").querySelector("[data-view=electrics]").hidden = !f.electrics.length;
 
@@ -843,7 +843,9 @@ function renderInspector() {
     fields.push(h("label", {}, h("span", {}, "Kind"), h("select", { onchange: (e) => change(() => { if (it.name === ELECTRICS[it.kind]) it.name = ELECTRICS[e.target.value]; it.kind = e.target.value; }) },
       ...Object.entries(ELECTRICS).map(([v, t]) => h("option", { value: v, selected: it.kind === v }, t)))), nameField(it),
       heightField("Height to its middle", it.height || null, (cm) => { it.height = cm || undefined; }, show(HEIGHTS[it.kind])),
-      check("Estimated, not measured", Boolean(it.guess), (v) => { it.guess = v ? true : undefined; }));
+      h("label", {}, h("span", {}, "How its place is known"), h("select", { onchange: (e) => change(() => { it.basis = e.target.value; it.guess = undefined; }) },
+        ...Object.entries(BASES).map(([v, t]) => h("option", { value: v, selected: basisOf(it) === v }, t)))),
+      h("label", {}, h("span", {}, "Note"), h("input", { value: it.note || "", maxLength: 200, onchange: (e) => change(() => { it.note = e.target.value.trim() || undefined; }) })));
   } else if (it.fixed) {
     fields.push(nameField(it), check("Built in", true, (v) => { it.fixed = v; }), labelCheck(it), h("p", { className: "muted" }, "Part of the house, so it can't be moved or deleted by accident. Untick to change it."));
   } else {

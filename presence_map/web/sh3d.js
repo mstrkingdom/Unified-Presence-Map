@@ -6,6 +6,16 @@ import { dist, norm, nearestWall, sides, outline, SHAPES, triangles } from "./ge
 /** Things on the walls that are neither furniture nor sensor. */
 export const ELECTRICS = { outlet: "Outlet", switch: "Light switch" };
 
+/** How sure the place of an outlet or switch is. */
+export const BASES = { measured: "Measured", photo: "Seen in a photo of this house", similar: "Only seen in a similar house", inferred: "Inferred, not seen" };
+export const basisOf = (x) => (Object.hasOwn(BASES, x.basis) ? x.basis : x.guess ? "photo" : "measured");
+
+function electricExtras(el) {
+  const text = Object.fromEntries([...el.children].filter((c) => c.nodeName === "property").map((c) => [c.getAttribute("name"), c.getAttribute("value")]));
+  const basis = Object.hasOwn(BASES, text.presenceMapBasis) ? text.presenceMapBasis : text.presenceMapGuess ? "photo" : null;
+  return { ...(basis ? { basis } : {}), ...(text.presenceMapNote ? { note: text.presenceMapNote.slice(0, 200) } : {}) };
+}
+
 const MAX_XML = 60e6;
 const HEIGHT = 244, SLAB = 30, THICK = 11;
 
@@ -119,7 +129,7 @@ export function floorsOf(home, uid) {
     const kindOf = (el) => [...el.children].find((c) => c.nodeName === "property" && c.getAttribute("name") === "presenceMapElectric")?.getAttribute("value");
     const electrics = on("pieceOfFurniture", level).filter((el) => Object.hasOwn(ELECTRICS, kindOf(el))).map((el) => ({
       id: uid(), kind: kindOf(el), name: (el.getAttribute("name") || ELECTRICS[kindOf(el)]).slice(0, 60), x: num(el, "x"), y: num(el, "y"),
-      heading: norm((num(el, "angle") * 180) / Math.PI + 90), height: num(el, "elevation") + 6, ...(own(el, "presenceMapGuess") ? { guess: true } : {}) }));
+      heading: norm((num(el, "angle") * 180) / Math.PI + 90), height: num(el, "elevation") + 6, ...electricExtras(el) }));
     const furniture = on("pieceOfFurniture", level).filter((el) => !kindOf(el) && num(el, "elevation") < 150 && ((num(el, "width") >= 15 && num(el, "depth") >= 15) || shapeOf(el).shape) && el.getAttribute("visible") !== "false")
       .map((el) => ({ id: uid(), name: (el.getAttribute("name") ?? "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), w: num(el, "width"), d: num(el, "depth"), turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360, ...(el.getAttribute("movable") === "false" ? { fixed: true } : {}), ...shapeOf(el) }));
     const heights = Object.fromEntries(["ceiling", "ceilingUnder"].filter((k) => level[k]).map((k) => [k, level[k]]));
@@ -278,7 +288,7 @@ export function writeSh3d(floors, name = "Home") {
     }
     for (const x of f.electrics || []) {
       things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "false", x: x.x, y: x.y, angle: ((norm(x.heading - 90) + 360) % 360) * (Math.PI / 180), elevation: Math.max(0, (x.height ?? (x.kind === "switch" ? 122 : 38)) - 6), width: 7, depth: 13, height: 12, movable: "false", model: "box" },
-        property("presenceMapElectric", x.kind) + (x.guess ? property("presenceMapGuess", 1) : "")));
+        property("presenceMapElectric", x.kind) + (BASES[basisOf(x)] && basisOf(x) !== "measured" ? property("presenceMapBasis", basisOf(x)) : "") + (x.note ? property("presenceMapNote", x.note) : "")));
     }
     const lines = joinWalls(items).map((points) => ({ id: `wall${ids++}`, points }));
     const ends = lines.flatMap((w) => [{ w, end: 0 }, { w, end: 1 }]);

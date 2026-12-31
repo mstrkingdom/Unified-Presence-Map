@@ -94,8 +94,10 @@ h3 { margin: 16px 0 4px; font-size: 13.5px; }
 .glass { stroke: var(--glass); }
 .electric { stroke: var(--electric); fill: var(--room); }
 .electric text { fill: var(--electric); stroke: none; font-weight: 700; text-anchor: middle; }
-.electric.guess { stroke-dasharray: 2.5 2; }
-.electric.guess text { stroke-dasharray: none; }
+.electric.photo > :is(circle, rect) { stroke-dasharray: 3 2; }
+.electric.similar { opacity: .55; }
+.electric.similar > :is(circle, rect) { stroke-dasharray: .1 2.6; stroke-linecap: round; }
+.electric.inferred { opacity: .55; }
 .no-electrics .electric { display: none; }
 .zone { fill: #7b5cc4; fill-opacity: .10; stroke: #7b5cc4; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
 .zone.on { fill-opacity: .34; }
