@@ -33,7 +33,7 @@ DEVICES = [
     device("pro_router", "everything-presence-pro-aaaaaa", "Espressif", None, None, macs=[("mac", "02:00:00:00:00:0a")]),
     device("pro_bluetooth", "Everything Presence Pro aaaaaa (02:00:00:00:00:0C)", "Espressif Inc. (esphome)", "esp32dev", None, via="pro", macs=[("bluetooth", "02:00:00:00:00:0C")]),
     device("old_bluetooth", "Everything Presence Pro bbbbbb (02:00:00:00:00:0D)", "Espressif Inc. (esphome)", "esp32dev", None, via="old", macs=[("bluetooth", "02:00:00:00:00:0D")]),
-    device("old_router", "everything-presence-pro-bbbbbb", "Espressif", None, None, macs=[("mac", "02:00:00:00:00:0b")]),
+    device("old_wired", "everything-presence-pro-bbbbbb", "", None, None, macs=[("mac", "02:00:00:00:00:0e")]),  # its Ethernet port has its own address
     device("leftover", "Everything Presence Pro", "EverythingSmartTechnology", "Everything Presence Pro", None, [("other", "x")]),
     device("configurator", "Everything Presence Zone Configurator", "EverythingSmartHome", "Home Assistant App", None, [("hassio", "zones")], entry_type="service"),
     device("download", "Aqara FP400 (Matter)", "RAR", "integration", None, [("hacs", "1")], entry_type="service"),
@@ -95,6 +95,8 @@ class FakeHome:
                 self.add("radar", f"sensor.aqara_spatial_multi_sensor_fp400_radar_target_{n}_{axis}", platform=m, unique=f"{m}_7_target_{n}_{axis}", off=True)
         self.add("ecobee", "binary_sensor.main_floor_occupancy", "on", "ecobee", device_class="occupancy")
         self.add("pro_router", "device_tracker.everything_presence_pro_aaaaaa", "home", "router")
+        self.add("old_wired", "device_tracker.everything_presence_pro_bbbbbb_2", "not_home", "unifi")
+        self.add("old_wired", "sensor.everything_presence_pro_bbbbbb_link_speed", "unavailable", "unifi")
         self.add("configurator", "update.everything_presence_zone_configurator_update", "off", "hassio")
         self.add("configurator", "binary_sensor.everything_presence_zone_configurator_running", "on", "hassio", device_class="running")
         self.add("download", "update.aqara_fp400_matter_update", "off", "hacs")
