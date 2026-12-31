@@ -1,6 +1,6 @@
 import * as G from "./geometry.js";
 import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts, techLine, techOf } from "./catalog.js";
-import { BASES, basisOf, ELECTRICS, readSh3d, writeSh3d } from "./sh3d.js";
+import { BASES, basisOf, ELECTRICS, readSh3d, refOf, writeSh3d } from "./sh3d.js";
 import { format, parse } from "./units.js";
 
 const COLORS = ["#0f8a5f", "#d9622b", "#2f6fd0", "#b8349a", "#a07c00", "#0a8fa3", "#c93545", "#6a58d6"];
@@ -942,7 +942,7 @@ function notice(content) {
 
 /** Maps saved by older versions have no loose walls or planned sensors. */
 function normalise() {
-  for (const f of S.layout.floors) { f.walls ??= []; f.planned ??= []; f.electrics ??= []; }
+  for (const f of S.layout.floors) { f.walls ??= []; f.planned ??= []; f.electrics ??= []; for (const x of f.electrics) x.ref = refOf(x); }
 }
 
 // --- pointer and keyboard --------------------------------------------------
@@ -1128,7 +1128,7 @@ function pointerEnd(e) {
     if (wall && wall.away < px(20)) add("doors", { room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.min(80, G.dist(...wall.edge)) }, true);
   } else if (d.type === "electric") {
     const hold = G.snapSensor(at, built(), Math.max(px(24), 40), false);
-    if (hold) add("electrics", { kind: "outlet", name: ELECTRICS.outlet, x: hold.x, y: hold.y, heading: hold.heading }, true);
+    if (hold) add("electrics", { ref: uid(), kind: "outlet", name: ELECTRICS.outlet, x: hold.x, y: hold.y, heading: hold.heading }, true);
   } else if (d.type === "place") {
     placeSensor(at, e.altKey);
   } else if (d.moved) changed();

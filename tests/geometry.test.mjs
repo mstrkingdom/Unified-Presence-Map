@@ -239,6 +239,8 @@ test("a Sweet Home 3D file has no wall in an open side, and low walls and railin
   assert.deepEqual(walls(open).map((w) => w.match(/height="(\d+)"/)[1]).sort(), ["244", "244", "244", "90"]);
   assert.match(open, /name="Railing"[^>]* height="95"/);
   assert.ok(!open.includes("<doorOrWindow"));
+  const plan = await writeSh3d([{ name: "Lower", rooms: [room], doors: [], furniture: [], electrics: [{ id: "a", ref: "r1", note: "L08, near" }, { id: "b", note: "L09, near" }, { id: "c" }].map((x) => ({ kind: "outlet", name: "Outlet", x: 9, y: 0, heading: 90, ...x })) }]).text();
+  assert.deepEqual([...plan.matchAll(/presenceMapRef" value="(.*?)"/g)].map((m) => m[1]), ["r1", "L09", "c"]);
   const header = await file({ head: 210 });
   assert.equal(walls(header).length, 4);
   assert.match(header, /<doorOrWindow[^>]* height="210"/);

@@ -10,10 +10,14 @@ export const ELECTRICS = { outlet: "Outlet", switch: "Light switch" };
 export const BASES = { measured: "Measured", photo: "Seen in a photo of this house", similar: "Only seen in a similar house", inferred: "Inferred, not seen" };
 export const basisOf = (x) => (Object.hasOwn(BASES, x.basis) ? x.basis : x.guess ? "photo" : "measured");
 
+/** The name an outlet or switch keeps through export and import, when its id does not. Older plans have it at the start of the note. */
+export const refOf = (x) => x.ref || x.note?.match(/^[A-Z]{1,3}\d{1,4}\b/)?.[0] || x.id;
+
 function electricExtras(el) {
   const text = Object.fromEntries([...el.children].filter((c) => c.nodeName === "property").map((c) => [c.getAttribute("name"), c.getAttribute("value")]));
   const basis = Object.hasOwn(BASES, text.presenceMapBasis) ? text.presenceMapBasis : text.presenceMapGuess ? "photo" : null;
-  return { ...(basis ? { basis } : {}), ...(text.presenceMapNote ? { note: text.presenceMapNote.slice(0, 200) } : {}) };
+  const ref = text.presenceMapRef || refOf({ note: text.presenceMapNote });
+  return { ...(ref ? { ref: ref.slice(0, 40) } : {}), ...(basis ? { basis } : {}), ...(text.presenceMapNote ? { note: text.presenceMapNote.slice(0, 200) } : {}) };
 }
 
 const MAX_XML = 60e6;
@@ -356,7 +360,7 @@ export function writeSh3d(floors, name = "Home") {
     }
     for (const x of f.electrics || []) {
       things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "false", x: x.x, y: x.y, angle: ((norm(x.heading - 90) + 360) % 360) * (Math.PI / 180), elevation: Math.max(0, (x.height ?? (x.kind === "switch" ? 122 : 38)) - 6), width: 7, depth: 13, height: 12, movable: "false", model: "box" },
-        property("presenceMapElectric", x.kind) + (BASES[basisOf(x)] && basisOf(x) !== "measured" ? property("presenceMapBasis", basisOf(x)) : "") + (x.note ? property("presenceMapNote", x.note) : "")));
+        property("presenceMapElectric", x.kind) + property("presenceMapRef", refOf(x)) + (BASES[basisOf(x)] && basisOf(x) !== "measured" ? property("presenceMapBasis", basisOf(x)) : "") + (x.note ? property("presenceMapNote", x.note) : "")));
     }
     const lines = joinWalls(items).flatMap((l) => cut(l, gaps)).map((points) => ({ id: `wall${ids++}`, points }));
     const ends = lines.flatMap((w) => [{ w, end: 0 }, { w, end: 1 }]);
