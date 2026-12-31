@@ -5,9 +5,12 @@ One map of the whole house in the Home Assistant sidebar, with every presence se
 - Draw floors, rooms, doors, furniture and zones. Furniture can be round, capsule-shaped, a corner counter and more; tick "Built in" for things like a fireplace.
 - Import a floorplan from Sweet Home 3D (`.sh3d`), adjust it, and export it again for 3D floorplan tools that read that format.
 - Drag a wall and the rooms that share it follow.
-- Place any sensor. It snaps to walls and corners, and its view stops at walls and passes through doors.
+- Place any sensor. It snaps to walls and corners, and its view stops at walls.
 - Views are drawn as cones in 3D: set a wall sensor's height and tilt it up or down, or put it on the ceiling. A dashed line shows where the cone meets the floor.
 - Ceiling heights can be set per floor, for the part under another floor, and per room.
+- Choose which of the sensors inside a device to draw, such as the tracking radar, presence radar and infrared motion of an Everything Presence Pro.
+- Doors count as closed and stop a view, openings let it through. For radar you can tick "sees through closed doors".
+- Try out sensors in Plan mode before you buy or move them: models from Aqara, Apollo, Everything Smart Home, Shelly, SwitchBot, SONOFF and Philips Hue, or your own figures. They are kept apart from your real sensors.
 - Watch tracked people move. Rooms and zones light up while someone is in them.
 - Zones stored on an Everything Presence Pro or Lite, or on an FP400, are drawn where they really are.
 

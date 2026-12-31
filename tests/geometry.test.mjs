@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as G from "../presence_map/web/geometry.js";
+import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts } from "../presence_map/web/catalog.js";
 import { format, parse } from "../presence_map/web/units.js";
 
 const near = (a, b, by = 0.01) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < by, `${a} is not ${b}`));
@@ -159,4 +160,32 @@ test("a ceiling is lower where another floor lies on top", () => {
   assert.equal(G.ceilingAt([100, 100], lower, [upper, lower]), 244);
   // Known heights win over the order in the list
   assert.equal(G.ceilingAt([100, 100], { ...lower, elevation: 0 }, [{ ...upper, elevation: 0 }]), 244);
+});
+
+test("every catalogue sensor can be drawn, on a wall and on a ceiling", () => {
+  assert.equal(new Set(CATALOG.map((m) => m.id)).size, CATALOG.length);
+  for (const model of CATALOG) {
+    assert.equal(new Set(model.parts.map((p) => p.id)).size, model.parts.length);
+    for (const part of model.parts) {
+      assert.ok(["radar", "pir"].includes(part.kind) && part.fov >= 10 && part.fov <= 180 && part.vfov >= 10 && part.range >= 300, `${model.name} ${part.name}`);
+      for (const ceiling of [false, true]) {
+        const shape = { ...part, halfWidth: part.half_width, ceiling, top: 244, height: 150, tilt: 0 };
+        const place = { x: 0, y: 0, heading: 0 };
+        assert.ok(G.area(G.coverage(place, shape, [])) > 10000 && G.footprint(place, shape, []).lines.length, `${model.name} ${part.name}`);
+      }
+    }
+  }
+});
+
+test("a sensor shows its main part until others are chosen, and keeps its old settings", () => {
+  const info = { product: "epp" }, placed = { id: "x", range: 450 };
+  assert.deepEqual(shownParts(placed, info).map((p) => p.id), ["tracking"]);
+  assert.deepEqual(shownParts({ ...placed, show: ["pir", "static"] }, info).map((p) => p.id), ["static", "pir"]);
+  assert.deepEqual(shownParts({ ...placed, show: [] }, info), []);
+  const [main, still] = partsOf(placed, info);
+  setOwn(placed, still, info, "range", 800);
+  assert.deepEqual([ownSettings(placed, main, info).range, ownSettings(placed, still, info).range], [450, 800]);
+  // Placed before the app remembered the product, and now offline
+  assert.equal(modelOf({ profile: { label: "Aqara FP300" } }, undefined).id, "fp300");
+  assert.equal(partsOf({ profile: { fov: 100, range: 500 } }, { product: "presence", profile: { fov: 100, range: 500 } })[0].range, 500);
 });

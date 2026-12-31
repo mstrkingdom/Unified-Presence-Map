@@ -1,15 +1,16 @@
 import * as G from "./geometry.js";
+import { CATALOG, modelOf, ownSettings, partsOf, setOwn, shownParts } from "./catalog.js";
 import { readSh3d, writeSh3d } from "./sh3d.js";
 import { format, parse } from "./units.js";
 
 const COLORS = ["#0f8a5f", "#d9622b", "#2f6fd0", "#b8349a", "#a07c00", "#0a8fa3", "#c93545", "#6a58d6"];
 const PEOPLE = new Set(["person", "child", "unknown"]);
-const LISTS = ["rooms", "walls", "doors", "furniture", "zones", "sensors"];
+const LISTS = ["rooms", "walls", "doors", "furniture", "zones", "sensors", "planned"];
 const $ = (id) => document.getElementById(id);
 const svg = $("map");
 
 const S = {
-  layout: null, floor: null, mode: "live", tool: "select", placing: null, selected: null, draft: null,
+  layout: null, floor: null, mode: "live", tool: "select", placing: null, selected: null, draft: null, showReal: true,
   sensors: new Map(), live: new Map(), areas: [], floors: [], imperial: false, connected: false, error: null, socket: false,
   view: { x: 0, y: 0, scale: 0.8 }, undo: [], redo: [], saving: false, unsaved: false, problem: null, shapes: "",
 };
@@ -44,11 +45,16 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const path = (points) => points.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
 const show = (cm) => format(cm, S.imperial);
 const floor = () => S.layout.floors.find((f) => f.id === S.floor) || S.layout.floors[0];
-const emptyFloor = (name) => ({ id: uid(), name, rooms: [], walls: [], doors: [], furniture: [], zones: [], sensors: [] });
+const emptyFloor = (name) => ({ id: uid(), name, rooms: [], walls: [], doors: [], furniture: [], zones: [], sensors: [], planned: [] });
 const item = (sel = S.selected) => sel && floor()[sel.kind]?.find((i) => i.id === sel.id);
 /** Everything with a wall in it: rooms and loose walls. */
 const built = (f = floor()) => [...f.rooms, ...f.walls];
 const px = (n) => n / S.view.scale;
+const editing = () => S.mode !== "live";
+const isSensor = (kind) => kind === "sensors" || kind === "planned";
+/** The real sensors to draw. Planned ones only show in Plan mode, where the real ones can be left out. */
+const realSensors = (f = floor()) => (S.mode === "plan" && !S.showReal ? [] : f.sensors);
+const plannedSensors = (f = floor()) => (S.mode === "plan" ? f.planned : []);
 
 // --- changes, undo and saving ----------------------------------------------
 
@@ -166,20 +172,33 @@ const findPlaced = (id) => {
   return null;
 };
 
-function shapeOf(placed) {
-  const info = S.sensors.get(placed.id), live = S.live.get(placed.id);
-  const profile = info?.profile || placed.profile || { fov: 120, range: 600 };
+const infoOf = (placed) => (placed.model ? null : S.sensors.get(placed.id));
+
+/** How one part of a sensor sees: its main one unless another is given. */
+function shapeOf(placed, part = partsOf(placed, infoOf(placed))[0]) {
+  const info = infoOf(placed), live = placed.model ? null : S.live.get(placed.id), own = ownSettings(placed, part, info);
   const mount = placed.mount || (live?.mount === "ceiling" ? "ceiling" : "wall");
-  const ceiling = mount === "ceiling", usual = { ...profile, ...(ceiling && profile.ceiling?.fov ? profile.ceiling : {}) };
+  const ceiling = mount === "ceiling", usual = { ...part, ...(ceiling && part.ceiling) };
+  // The range limits set on the device itself
+  const limit = { tracking: live?.range, main: live?.range, radar: live?.range, static: live?.static_range }[part.id];
   // A wall sensor sits right on the edge of its room, so look a little into it
-  const top = G.ceilingAt(G.toMap(placed, ceiling ? 0 : 20, 0), findPlaced(placed.id)?.floor || floor(), S.layout.floors);
+  const on = S.layout.floors.find((f) => f.sensors.includes(placed) || f.planned.includes(placed)) || floor();
+  const top = G.ceilingAt(G.toMap(placed, ceiling ? 0 : 20, 0), on, S.layout.floors);
   return {
-    fov: placed.fov || usual.fov, vfov: placed.vfov || usual.vfov || 70,
-    range: placed.range || (live?.range > 0 ? live.range : profile.range),
-    halfWidth: profile.half_width, cone: live?.cone || 0, mount, ceiling, top,
+    fov: own.fov || usual.fov, vfov: own.vfov || usual.vfov || 70,
+    range: own.range || (limit > 0 ? limit : part.range),
+    halfWidth: part.half_width, cone: live?.cone || 0, mount, ceiling, top,
     height: ceiling ? top : Math.min(top, placed.height || 150), tilt: ceiling ? 90 : placed.tilt || 0,
   };
 }
+
+/** Walls that stop a view. Doors count as closed; radar can be set to see through them, infrared can't. */
+function blockers(placed, part) {
+  if (placed.through) return [];
+  const open = (d) => d.kind === "opening" || (d.kind !== "window" && placed.doors && part.kind !== "pir");
+  return G.walls(built(), floor().doors.filter(open));
+}
+const viewOf = (placed, part) => [placed, shapeOf(placed, part), blockers(placed, part), (placed.model ? 0 : S.live.get(placed.id)?.angle) || 0];
 
 function stateText(info, live) {
   if (!live || !live.online) return "Offline";
@@ -212,8 +231,8 @@ function place() {
 
 function renderMap() {
   const f = floor(), edit = S.mode === "edit";
-  svg.classList.toggle("edit", edit);
-  svg.classList.toggle("drawing", edit && S.tool !== "select");
+  svg.classList.toggle("edit", editing());
+  svg.classList.toggle("drawing", editing() && S.tool !== "select");
   place();
   drawGrid();
   // A long name on a narrow, tall piece reads better along it
@@ -266,15 +285,15 @@ function renderMap() {
     }).filter(Boolean),
     ...f.zones.map((z) => text(z.name, G.labelPoint(z.points), 11, "name sub")));
 
-  const segments = wallLines;
-  layers.coverage.replaceChildren(...f.sensors.map((p) => {
-    const view = [p, shapeOf(p), p.through ? [] : segments, S.live.get(p.id)?.angle || 0], ground = G.footprint(...view);
-    return s("g", { class: "seen", style: `--c:${p.color}`, "data-cover": p.id },
-      s("polygon", { points: path(G.coverage(...view)), class: "coverage" }),
-      ...ground.areas.map((a) => s("polygon", { points: path(a), class: "ground" })),
-      ...ground.lines.map((l) => s("polyline", { points: path(l), class: "ground-edge" })));
-  }));
-  layers.native.replaceChildren(...f.sensors.filter((p) => !p.hideZones).flatMap((p) => {
+  layers.coverage.replaceChildren(...[...realSensors(f), ...plannedSensors(f)].map((p) => s("g", { class: `seen${p.model ? " planned" : ""}`, style: `--c:${p.color}`, "data-cover": p.id },
+    ...shownParts(p, infoOf(p)).map((part) => {
+      const view = viewOf(p, part), ground = G.footprint(...view);
+      return s("g", { class: `part ${part.kind}`, "data-part": part.id },
+        s("polygon", { points: path(G.coverage(...view)), class: "coverage" }),
+        ...ground.areas.map((a) => s("polygon", { points: path(a), class: "ground" })),
+        ...ground.lines.map((l) => s("polyline", { points: path(l), class: "ground-edge" })));
+    }))));
+  layers.native.replaceChildren(...realSensors(f).filter((p) => !p.hideZones).flatMap((p) => {
     const live = S.live.get(p.id);
     if (!live) return [];
     const at = (q) => G.toMap(p, q[0], q[1], live.angle);
@@ -285,17 +304,19 @@ function renderMap() {
       return [...fills, lines, spot && S.view.scale > 0.5 && text(z.name, spot, 10, "name sub")].filter(Boolean);
     });
   }));
-  layers.sensors.replaceChildren(...f.sensors.map((p) => {
-    const size = px(9);
+  layers.sensors.replaceChildren(...[...realSensors(f), ...plannedSensors(f)].map((p) => {
+    const size = px(9), kind = p.model ? "planned" : "sensors";
     const beak = p.mount === "ceiling" ? null : s("path", { d: `M${size * 0.9} ${-size * 0.6}L${size * 1.9} 0L${size * 0.9} ${size * 0.6}Z`, class: "sensor-beak" });
-    return s("g", { transform: `translate(${p.x} ${p.y}) rotate(${p.heading})`, style: `--c:${p.color}; cursor:pointer`, "data-kind": "sensors", "data-id": p.id },
+    return s("g", { transform: `translate(${p.x} ${p.y}) rotate(${p.heading})`, style: `--c:${p.color}; cursor:pointer`, class: kind === "planned" ? "movable" : "", "data-kind": kind, "data-id": p.id },
       s("circle", { r: size * 2, fill: "transparent" }), beak,
-      s("circle", { r: size, class: `sensor-mark${isSelected("sensors", p.id) ? " selected" : ""}`, "stroke-width": px(3) }),
-      s("title", {}, S.sensors.get(p.id)?.name || p.name));
+      s("circle", { r: size, class: `sensor-mark${p.model ? " planned" : ""}${isSelected(kind, p.id) ? " selected" : ""}`, "stroke-width": px(3) }),
+      s("title", {}, infoOf(p)?.name || p.name));
   }));
   drawHandles();
-  const ground = $("inspector").querySelector("[data-ground]");
-  if (ground && S.selected?.kind === "sensors" && item()) ground.textContent = groundText(item());
+  if (isSensor(S.selected?.kind) && item()) {
+    const it = item(), parts = partsOf(it, infoOf(it));
+    for (const node of $("inspector").querySelectorAll("[data-ground]")) node.textContent = groundText(it, parts.find((p) => p.id === node.dataset.ground));
+  }
   S.shapes = liveShape();
   renderLive(true);
 }
@@ -321,7 +342,7 @@ function drawGrid() {
 
 function drawHandles() {
   const nodes = [], it = item(), kind = S.selected?.kind;
-  if (S.mode === "edit" && it && S.tool === "select") {
+  if (editing() && it && S.tool === "select") {
     if (kind === "rooms" || kind === "zones") {
       G.edges(it.points).forEach(([a, b], i) => {
         const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
@@ -333,7 +354,7 @@ function drawHandles() {
     } else if (kind === "walls") {
       nodes.push(measure(...it.points));
       it.points.forEach((p, i) => nodes.push(s("circle", { cx: p[0], cy: p[1], r: px(7), class: "handle", "stroke-width": px(2), "data-handle": "corner", "data-index": i })));
-    } else if (kind === "sensors") {
+    } else if (isSensor(kind)) {
       const [x, y] = [it.x + Math.cos(G.rad(it.heading)) * px(52), it.y + Math.sin(G.rad(it.heading)) * px(52)];
       nodes.push(s("line", { x1: it.x, y1: it.y, x2: x, y2: y, stroke: "var(--accent)", "stroke-width": px(1.5), "pointer-events": "none" }));
       nodes.push(s("circle", { cx: x, cy: y, r: px(8), class: "handle", "stroke-width": px(2), "data-handle": "turn" }));
@@ -369,14 +390,14 @@ const box = (a, b) => [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
 /** Everything about live values that changes shapes, not just dots. */
 const liveShape = () => JSON.stringify(floor().sensors.map((p) => {
   const l = S.live.get(p.id);
-  return l && [l.mount, l.cone, l.range, l.angle, l.zones];
+  return l && [l.mount, l.cone, l.range, l.static_range, l.angle, l.zones];
 }));
 
 const dotNodes = new Map(), trails = new Map();
 
 function renderLive(force = false) {
   if (!force && liveShape() !== S.shapes) return renderMap();
-  const f = floor(), now = performance.now(), dots = f.sensors.flatMap(dotsOf), seen = new Set();
+  const f = floor(), now = performance.now(), dots = realSensors(f).flatMap(dotsOf), seen = new Set();
   for (const d of dots) {
     seen.add(d.key);
     const person = PEOPLE.has(d.type);
@@ -402,7 +423,7 @@ function renderLive(force = false) {
   drawTrails();
 
   const arcs = [];
-  for (const p of f.sensors) {
+  for (const p of realSensors(f)) {
     const live = S.live.get(p.id), info = S.sensors.get(p.id);
     const cover = layers.coverage.querySelector(`[data-cover="${CSS.escape(p.id)}"]`);
     cover?.classList.toggle("glow", Boolean(live?.online && live.present && !live.targets.length));
@@ -416,7 +437,7 @@ function renderLive(force = false) {
   layers.trails.append(...arcs);
 
   const people = dots.filter((d) => PEOPLE.has(d.type)).map((d) => d.at);
-  const plain = f.sensors.filter((p) => { const l = S.live.get(p.id); return l?.online && l.present && !l.targets.length; })
+  const plain = realSensors(f).filter((p) => { const l = S.live.get(p.id); return l?.online && l.present && !l.targets.length; })
     .map((p) => G.toMap(p, 15, 0)); // just off its wall, so it counts for the room it looks into
   const rooms = G.occupiedShapes(f.rooms, people, plain), zones = G.occupiedShapes(f.zones, people, []);
   for (const node of layers.rooms.children) node.classList.toggle("on", rooms.has(node.dataset.id));
@@ -453,6 +474,7 @@ function renderFloors() {
     }) }, "+ Floor"));
   $("mode-live").classList.toggle("on", S.mode === "live");
   $("mode-edit").classList.toggle("on", S.mode === "edit");
+  $("mode-plan").classList.toggle("on", S.mode === "plan");
 }
 
 function go(id) {
@@ -469,13 +491,14 @@ const HINTS = {
 };
 
 function renderTools() {
-  $("tools").hidden = S.mode !== "edit";
+  $("tools").hidden = !editing();
   $("tools").replaceChildren(
-    ...TOOLS.map(([id, name]) => h("button", { className: S.tool === id ? "on" : "", onclick: () => pickTool(id) }, name)),
+    ...(S.mode === "plan" ? [] : TOOLS).map(([id, name]) => h("button", { className: S.tool === id ? "on" : "", onclick: () => pickTool(id) }, name)),
     h("button", { onclick: () => step("undo", "redo"), disabled: !S.undo.length }, "Undo"),
     h("button", { onclick: () => step("redo", "undo"), disabled: !S.redo.length }, "Redo"));
   let hint = "";
-  if (S.tool === "place") hint = `Click where ${S.sensors.get(S.placing)?.name || "the sensor"} is. It snaps to walls and corners.`;
+  if (S.tool === "place") hint = S.mode === "plan" ? `Click where you would put the ${CATALOG.find((m) => m.id === S.placing)?.name}. It snaps to walls and corners. Esc to cancel.` : `Click where ${S.sensors.get(S.placing)?.name || "the sensor"} is. It snaps to walls and corners.`;
+  else if (S.mode === "plan") hint = floor().planned.length ? "" : "Pick a sensor on the left to try it out. Nothing here changes your real sensors.";
   else if (S.mode === "edit") hint = S.draft?.points?.length ? "Click the next corner. Click the first one or press Enter to finish, Esc to cancel." : HINTS[S.tool] || "";
   else if (!floor().rooms.length) hint = "Nothing drawn on this floor yet. Press Edit to draw the first room.";
   $("hint").textContent = hint;
@@ -489,7 +512,7 @@ function pickTool(id) {
 
 function setMode(mode) {
   S.mode = mode; S.tool = "select"; S.draft = null; S.placing = null;
-  if (mode === "live" && S.selected?.kind !== "sensors") S.selected = null;
+  if (mode === "plan" || S.selected?.kind !== "sensors") S.selected = null;
   render();
 }
 
@@ -506,7 +529,33 @@ function sensorRow(info) {
   h("span", { className: "tag" }, found ? "" : "Place"));
 }
 
+const partText = (part) => `${show(part.range)}, ${Math.round(part.fov)}° wide`;
+
+function renderPlanbar() {
+  const makers = [...new Set(CATALOG.map((m) => m.maker))], all = S.layout.floors.flatMap((f) => f.planned.map((p) => ({ p, f })));
+  const open = new Map([...$("sidebar").querySelectorAll("details")].map((d) => [d.dataset.maker, d.open]));
+  fill($("sidebar"),
+    h("h2", {}, "Try out sensors"),
+    h("p", { className: "muted" }, "Pick one and click where it would go. These are only a plan: they stay apart from your real sensors."),
+    all.length && h("h2", {}, "In your plan"),
+    ...all.map(({ p, f }) => h("button", { className: "sensor-row", style: `--c:${p.color}`, onclick: () => {
+      if (f.id !== floor().id) go(f.id);
+      S.selected = { kind: "planned", id: p.id }; S.tool = "select"; S.placing = null; render();
+    } }, h("span", { className: "swatch on" }), h("span", {}, p.name, S.layout.floors.length > 1 && h("small", {}, f.name)))),
+    all.length && h("div", { className: "actions" }, h("button", { className: "danger", onclick: () => change(() => { for (const f of S.layout.floors) f.planned = []; S.selected = null; }) }, "Clear the plan")),
+    S.layout.floors.some((f) => f.sensors.length) && h("label", { className: "check" }, h("input", { type: "checkbox", checked: S.showReal, onchange: (e) => { S.showReal = e.target.checked; renderMap(); } }), h("span", {}, "Show my real sensors too")),
+    h("h2", {}, "Sensors to try"),
+    ...makers.map((maker) => {
+      const node = h("details", { open: open.get(maker) ?? false }, h("summary", {}, maker), ...CATALOG.filter((m) => m.maker === maker).map((m) =>
+        h("button", { className: `sensor-row model${S.placing === m.id ? " on" : ""}`, "data-model": m.id, onclick: () => { S.tool = "place"; S.placing = m.id; S.selected = null; render(); } },
+          h("span", {}, m.name, ...m.parts.map((part) => h("small", {}, `${part.name}: ${partText(part)}`))), h("span", { className: "tag" }, "Try"))));
+      node.dataset.maker = maker;
+      return node;
+    }));
+}
+
 function renderSidebar() {
+  if (S.mode === "plan") return renderPlanbar();
   const all = [...S.sensors.values()], main = all.filter((x) => x.product !== "presence"), other = all.filter((x) => x.product === "presence");
   const open = $("sidebar").querySelector("details")?.open;
   const known = new Set(S.sensors.keys());
@@ -611,16 +660,56 @@ function tiltField(it) {
   return h("label", {}, label, h("input", { type: "range", min: -90, max: 90, value: it.tilt || 0, oninput: live, onchange: (e) => { live(e); angleField.busy = false; changed(); } }));
 }
 
-const degrees = (label, it, key, usual) => h("label", {}, h("span", {}, label), h("input", { type: "number", min: 10, max: 180, value: it[key] || "", placeholder: Math.round(usual), onchange: (e) => change(() => { const v = Number(e.target.value); it[key] = v >= 10 && v <= 180 ? v : null; }) }));
+const degreesField = (label, value, usual, apply) => h("label", {}, h("span", {}, label), h("input", { type: "number", min: 10, max: 180, value: value || "", placeholder: Math.round(usual), onchange: (e) => change(() => { const v = Number(e.target.value); apply(v >= 10 && v <= 180 ? v : null); }) }));
 
-function groundText(it) {
-  const { ahead } = G.footprint(it, shapeOf(it), it.through ? [] : G.walls(built(), floor().doors), S.live.get(it.id)?.angle || 0);
-  if (shapeOf(it).ceiling) return "The dashed line is where its view meets the floor.";
-  return `The dashed line is where its view meets the floor. ${ahead ? `Straight ahead it sees the floor from ${show(ahead[0])} to ${show(ahead[1])} away.` : "Straight ahead it does not reach the floor."}`;
+function groundText(it, part) {
+  const [placed, shape, walls, angle] = viewOf(it, part);
+  if (shape.ceiling) return "";
+  const { ahead } = G.footprint(placed, shape, walls, angle);
+  return ahead ? `Straight ahead it sees the floor from ${show(ahead[0])} to ${show(ahead[1])} away.` : "Straight ahead it does not reach the floor.";
+}
+
+const GUESSED = { fov: "width", vfov: "height", range: "range" };
+
+/** One of the sensors inside a device: whether it is drawn, and how it sees. */
+function partFields(it, part) {
+  const info = infoOf(it), shown = shownParts(it, info).some((p) => p.id === part.id), shape = shapeOf(it, part), own = ownSettings(it, part, info);
+  const set = (key) => (value) => setOwn(it, part, info, key, value);
+  const guessed = (part.guess || []).filter((k) => !own[k]).map((k) => GUESSED[k]);
+  return h("div", { className: "inner", "data-inner": part.id },
+    check(part.name, shown, (v) => { const ids = shownParts(it, info).map((p) => p.id).filter((id) => id !== part.id); it.show = v ? [...ids, part.id] : ids; }),
+    shown && editing() && h("div", { className: "trio" },
+      lengthField("Range", own.range || null, set("range"), show(shape.range)),
+      degreesField(shape.ceiling ? "Side to side°" : "Width°", own.fov, shape.fov, set("fov")),
+      degreesField(shape.ceiling ? "Front to back°" : "Height°", own.vfov, shape.vfov, set("vfov"))),
+    shown && h("p", { className: "muted", "data-ground": part.id }, groundText(it, part)),
+    shown && editing() && guessed.length > 0 && h("p", { className: "muted" }, `No published figure for its ${guessed.join(", ").replace(/, ([^,]*)$/, " or $1")}, so that is a guess.`));
+}
+
+/** Everything about where a sensor hangs and what it sees, for real and planned ones alike. */
+function sensorFields(it) {
+  const info = infoOf(it), shape = shapeOf(it), model = modelOf(it, info), parts = partsOf(it, info);
+  const mixed = parts.some((p) => p.kind === "pir") && parts.length > 1;
+  return [
+    ...(editing() ? [
+      h("label", {}, h("span", {}, "Mounted on"), h("select", { onchange: (e) => change(() => { it.mount = e.target.value; }) },
+        ...[["wall", "Wall or corner"], ["ceiling", "Ceiling"]].map(([v, t]) => h("option", { value: v, selected: shape.mount === v }, t)))),
+      angleField("Direction", it.heading, (v) => { it.heading = G.norm(v); }),
+      shape.ceiling ? h("p", { className: "muted" }, `The ceiling is ${show(shape.top)} high here. Change that in Edit, under This floor or in the room.`) : tiltField(it),
+      !shape.ceiling && heightField("Height above floor", it.height || null, (cm) => { it.height = cm; }, show(shape.height), shape.top),
+    ] : []),
+    h("h3", {}, parts.length > 1 ? "Sensors inside" : "Its view"),
+    ...parts.map((part) => partFields(it, part)),
+    h("p", { className: "muted" }, `The dashed line is where a view meets the floor.${mixed ? " Infrared is dotted." : ""}`),
+    ...(editing() ? [
+      check("Walls block its view", !it.through, (v) => { it.through = !v; }),
+      !it.through && !model?.solid && parts.some((p) => p.kind !== "pir") && check(mixed ? "Radar sees through closed doors" : "Sees through closed doors", Boolean(it.doors), (v) => { it.doors = v; }),
+    ] : []),
+  ];
 }
 
 function removeButton() {
-  return h("button", { className: "danger", onclick: removeSelected }, S.selected.kind === "sensors" ? "Take off the map" : "Delete");
+  return h("button", { className: "danger", onclick: removeSelected }, isSensor(S.selected.kind) ? "Take off the map" : "Delete");
 }
 
 function removeSelected() {
@@ -639,29 +728,25 @@ function renderInspector() {
   if (!it) return panel.replaceChildren();
   const edit = S.mode === "edit";
   const close = h("button", { onclick: () => { S.selected = null; render(); } }, "Close");
+  if (kind === "planned") {
+    const model = modelOf(it);
+    return fill(panel, h("h2", {}, model?.name || it.name), nameField(it), ...sensorFields(it),
+      model?.note && h("p", { className: "muted" }, model.note),
+      model?.source && h("p", { className: "muted" }, h("a", { href: model.source, target: "_blank", rel: "noreferrer" }, "Where these figures come from")),
+      h("div", { className: "actions" }, close, removeButton()));
+  }
   if (kind === "sensors") {
-    const info = S.sensors.get(it.id), live = S.live.get(it.id), shape = shapeOf(it);
+    const info = S.sensors.get(it.id), live = S.live.get(it.id);
     fill(panel,
       h("h2", {}, info?.name || it.name),
       h("div", { className: "note", "data-readout": it.id }),
       ...(info?.hints || []).map((t) => h("p", { className: "muted" }, t)),
       info?.can_track_live && live?.live_tracking === false && h("button", { className: "primary", onclick: (e) => trackLive(it.id, e.target) }, "Turn on live tracking"),
-      ...(edit ? [
-        h("label", {}, h("span", {}, "Mounted on"), h("select", { onchange: (e) => change(() => { it.mount = e.target.value; }) },
-          ...[["wall", "Wall or corner"], ["ceiling", "Ceiling"]].map(([v, t]) => h("option", { value: v, selected: shape.mount === v }, t)))),
-        angleField("Direction", it.heading, (v) => { it.heading = G.norm(v); }),
-        shape.ceiling ? h("p", { className: "muted" }, `The ceiling is ${show(shape.top)} high here. Change that under This floor, or in the room.`) : tiltField(it),
-        h("div", { className: "pair" },
-          !shape.ceiling && heightField("Height above floor", it.height || null, (cm) => { it.height = cm; }, show(shape.height), shape.top),
-          lengthField("Range", it.range || null, (cm) => { it.range = cm; }, show(shape.range))),
-        h("div", { className: "pair" },
-          degrees(shape.ceiling ? "View side to side (°)" : "Width of view (°)", it, "fov", shape.fov),
-          degrees(shape.ceiling ? "View front to back (°)" : "Height of view (°)", it, "vfov", shape.vfov)),
-        h("p", { className: "muted", "data-ground": "" }, groundText(it)),
-        check("Walls block its view", !it.through, (v) => { it.through = !v; }),
-        info?.tracks && check("Swap left and right", Boolean(it.mirror), (v) => { it.mirror = v; }),
-        info?.tracks && h("p", { className: "muted" }, "To check left and right, walk to one side of the sensor. If the dot goes the other way, tick this."),
-        info?.tracks && check("Show the zones stored on the sensor", !it.hideZones, (v) => { it.hideZones = !v; }),
+      ...sensorFields(it),
+      ...(edit && info?.tracks ? [
+        check("Swap left and right", Boolean(it.mirror), (v) => { it.mirror = v; }),
+        h("p", { className: "muted" }, "To check left and right, walk to one side of the sensor. If the dot goes the other way, tick this."),
+        check("Show the zones stored on the sensor", !it.hideZones, (v) => { it.hideZones = !v; }),
       ] : []),
       h("div", { className: "actions" }, close, edit && removeButton()));
     renderSidebarLive();
@@ -729,7 +814,7 @@ function upload() {
 function loadBackup(content) {
   let data;
   try { data = JSON.parse(content); } catch { data = null; }
-  if (!Array.isArray(data?.floors) || !data.floors.length || !data.floors.every((f) => LISTS.every((k) => k === "walls" || Array.isArray(f[k])))) throw new Error("It is not a map backup.");
+  if (!Array.isArray(data?.floors) || !data.floors.length || !data.floors.every((f) => LISTS.every((k) => k === "walls" || k === "planned" || Array.isArray(f[k])))) throw new Error("It is not a map backup.");
   change(() => { S.layout.floors = data.floors; normalise(); S.floor = data.floors[0].id; S.selected = null; });
 }
 
@@ -757,9 +842,9 @@ function notice(content) {
   renderStatus();
 }
 
-/** Maps saved by version 0.1 have no loose walls. */
+/** Maps saved by older versions have no loose walls or planned sensors. */
 function normalise() {
-  for (const f of S.layout.floors) f.walls ??= [];
+  for (const f of S.layout.floors) { f.walls ??= []; f.planned ??= []; }
 }
 
 // --- pointer and keyboard --------------------------------------------------
@@ -802,6 +887,8 @@ svg.addEventListener("pointerdown", (e) => {
   const start = { at, client: [e.clientX, e.clientY], view: { ...S.view }, moved: false };
   if (e.button === 1 || S.mode === "live") {
     drag = { ...start, type: "pan", pick: hit.kind === "sensors" ? { kind: "sensors", id: hit.id } : null };
+  } else if (S.mode === "plan" && S.tool === "select" && !hit.handle && hit.kind !== "planned") {
+    drag = { ...start, type: "pan", pick: null }; // the house itself stays put while planning
   } else if (e.button !== 0) {
     drag = null;
   } else if (S.tool === "room" || S.tool === "zone" || S.tool === "furniture") {
@@ -850,7 +937,7 @@ svg.addEventListener("pointermove", (e) => {
   if (first) remember();
   const kind = S.selected.kind, o = drag.original, dx = at[0] - drag.at[0], dy = at[1] - drag.at[1];
   if (drag.type === "move") {
-    if (kind === "sensors") {
+    if (isSensor(kind)) {
       const hold = !e.altKey && G.snapSensor([o.x + dx, o.y + dy], built(), px(18));
       if (hold && it.mount !== "ceiling") Object.assign(it, { x: hold.x, y: hold.y, heading: hold.heading });
       else Object.assign(it, { x: o.x + dx, y: o.y + dy });
@@ -882,7 +969,7 @@ svg.addEventListener("pointermove", (e) => {
       const alone = kind === "zones" || e.shiftKey, edge = G.edges(o.points)[drag.index];
       const mates = G.wallMates(alone ? [o] : built(), edge);
       drag.mates = { normal: mates.normal, start: edge[0], corners: mates.corners.map((c) => ({ ...c, from: [...(alone ? it : built().find((x) => x.id === c.id)).points[c.index]] })),
-        sensors: alone ? [] : floor().sensors.filter((p) => mates.within([p.x, p.y])).map((p) => ({ p, from: [p.x, p.y] })) };
+        sensors: alone ? [] : [...floor().sensors, ...floor().planned].filter((p) => mates.within([p.x, p.y])).map((p) => ({ p, from: [p.x, p.y] })) };
     }
     const { normal: [nx, ny], start, corners, sensors } = drag.mates;
     const goal = snap([start[0] + dx, start[1] + dy], e.altKey), by = (goal[0] - start[0]) * nx + (goal[1] - start[1]) * ny;
@@ -981,15 +1068,18 @@ function add(kind, data, keepTool = false) {
 }
 
 function placeSensor(at, free) {
-  const info = S.sensors.get(S.placing);
-  if (!info || findPlaced(info.id)) return pickTool("select");
-  const used = S.layout.floors.flatMap((f) => f.sensors.map((p) => p.color));
+  const plan = S.mode === "plan" && CATALOG.find((m) => m.id === S.placing), info = plan ? null : S.sensors.get(S.placing);
+  if (!plan && (!info || findPlaced(info.id))) return pickTool("select");
+  const used = S.layout.floors.flatMap((f) => [...f.sensors, ...f.planned].map((p) => p.color));
   const color = COLORS.find((c) => !used.includes(c)) || COLORS[used.length % COLORS.length];
-  const ceiling = S.live.get(info.id)?.mount === "ceiling";
+  const ceiling = info && S.live.get(info.id)?.mount === "ceiling";
   const hold = !free && !ceiling && G.snapSensor(at, built(), Math.max(px(24), 40));
   change(() => {
-    floor().sensors.push({ id: info.id, name: info.name, profile: info.profile, x: hold ? hold.x : at[0], y: hold ? hold.y : at[1], heading: hold ? hold.heading : 90, color, ...(ceiling ? { mount: "ceiling" } : {}) });
-    S.selected = { kind: "sensors", id: info.id }; S.tool = "select"; S.placing = null;
+    const spot = { x: hold ? hold.x : at[0], y: hold ? hold.y : at[1], heading: hold ? hold.heading : 90, color, ...(ceiling ? { mount: "ceiling" } : {}) };
+    const same = plan ? S.layout.floors.flatMap((f) => f.planned).filter((p) => p.model === plan.id).length : 0;
+    const added = plan ? { id: uid(), model: plan.id, name: `${plan.name}${same ? ` ${same + 1}` : ""}`, ...spot } : { id: info.id, name: info.name, product: info.product, profile: info.profile, ...spot };
+    floor()[plan ? "planned" : "sensors"].push(added);
+    S.selected = { kind: plan ? "planned" : "sensors", id: added.id }; S.tool = "select"; S.placing = null;
   });
 }
 
@@ -1005,7 +1095,7 @@ svg.addEventListener("wheel", (e) => { e.preventDefault(); zoom(Math.exp(-e.delt
 function fit() {
   fit.done = true;
   const f = floor(), r = svg.getBoundingClientRect();
-  const b = G.bounds([...built(f), ...f.zones].flatMap((x) => x.points).concat(f.sensors.map((p) => [p.x, p.y]))) || { x: 0, y: 0, w: 1000, h: 700 };
+  const b = G.bounds([...built(f), ...f.zones].flatMap((x) => x.points).concat([...realSensors(f), ...plannedSensors(f)].map((p) => [p.x, p.y]))) || { x: 0, y: 0, w: 1000, h: 700 };
   const scale = Math.max(0.05, Math.min(2.5, (r.width - 80) / Math.max(200, b.w), (r.height - 130) / Math.max(200, b.h)));
   S.view = { scale, x: b.x + b.w / 2 - r.width / 2 / scale, y: b.y + b.h / 2 - (r.height / 2 + 15) / scale };
   renderMap();
@@ -1014,14 +1104,14 @@ function fit() {
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, select, textarea") || !S.layout) return;
   const key = e.key.toLowerCase();
-  if ((e.ctrlKey || e.metaKey) && key === "z" && S.mode === "edit") { e.preventDefault(); return e.shiftKey ? step("redo", "undo") : step("undo", "redo"); }
-  if ((e.ctrlKey || e.metaKey) && key === "y" && S.mode === "edit") { e.preventDefault(); return step("redo", "undo"); }
+  if ((e.ctrlKey || e.metaKey) && key === "z" && editing()) { e.preventDefault(); return e.shiftKey ? step("redo", "undo") : step("undo", "redo"); }
+  if ((e.ctrlKey || e.metaKey) && key === "y" && editing()) { e.preventDefault(); return step("redo", "undo"); }
   if (e.key === "Escape") {
     if (S.draft) { S.draft = null; return render(); }
     S.selected = null;
     return pickTool("select");
   }
-  if (S.mode !== "edit") return;
+  if (!editing()) return;
   if (e.key === "Enter" && S.draft?.points?.length >= 3) return finishShape(S.draft.points);
   if (e.key === "Backspace" && S.draft?.points) {
     e.preventDefault();
@@ -1045,6 +1135,7 @@ document.addEventListener("keydown", (e) => {
 
 $("mode-live").onclick = () => setMode("live");
 $("mode-edit").onclick = () => setMode("edit");
+$("mode-plan").onclick = () => setMode("plan");
 $("view-buttons").onclick = (e) => {
   const r = svg.getBoundingClientRect(), what = e.target.dataset.view;
   if (what === "fit") fit();

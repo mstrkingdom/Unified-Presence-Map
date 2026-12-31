@@ -29,8 +29,10 @@ header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; backgr
 .spacer { flex: 1; }
 #status { color: var(--muted); font-size: 13px; }
 .segmented { display: flex; }
+.segmented button { border-radius: 0; }
+.segmented button + button { margin-left: -1px; }
 .segmented button:first-child { border-radius: 7px 0 0 7px; }
-.segmented button:last-child { border-radius: 0 7px 7px 0; margin-left: -1px; }
+.segmented button:last-child { border-radius: 0 7px 7px 0; }
 #banner { padding: 8px 14px; background: var(--warn-bg); color: var(--warn); }
 #banner button { margin-left: 10px; }
 main { flex: 1; display: flex; min-height: 0; }
@@ -61,7 +63,13 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 label.check { display: flex; gap: 8px; align-items: center; }
 label.check > span { margin: 0; color: inherit; font-size: inherit; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; margin: 10px 0; }
-.pair label { margin: 0; }
+.pair label, .trio label { margin: 0; }
+.trio { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; align-items: end; margin: 6px 0; }
+h3 { margin: 16px 0 4px; font-size: 13.5px; }
+.inner { padding: 2px 0 6px; border-bottom: 1px solid var(--line); }
+.inner label.check { margin: 6px 0; }
+.sensor-row.model { grid-template-columns: 1fr auto; }
+.sensor-row.model.on { background: var(--bg); outline: 1px solid var(--accent); }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
 .note { margin: 10px 0; padding: 8px 10px; border-radius: 7px; background: var(--bg); color: var(--muted); font-size: 13px; }
 
@@ -86,6 +94,8 @@ label.check > span { margin: 0; color: inherit; font-size: inherit; }
 .seen.glow .coverage { fill-opacity: .22; }
 .seen.glow .ground { fill-opacity: .16; }
 .seen.offline { opacity: .45; }
+.part.pir .ground-edge { stroke-dasharray: 1 5; stroke-linecap: round; }
+.part.pir .coverage { fill-opacity: .03; stroke-dasharray: 1 5; stroke-linecap: round; stroke-opacity: .6; }
 .native { fill: var(--c); fill-opacity: .10; pointer-events: none; }
 .native.on { fill-opacity: .35; }
 .native.ignore { fill: #888; fill-opacity: .22; }
@@ -94,6 +104,7 @@ label.check > span { margin: 0; color: inherit; font-size: inherit; }
 .native-edge.ignore { stroke: #888; }
 .native-edge.entry, .native-edge.monitoring { stroke-dasharray: 5 4; }
 .sensor-mark { fill: var(--panel); stroke: var(--c); }
+.sensor-mark.planned { stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
 .sensor-beak { fill: var(--c); }
 .dot { transition: transform .16s linear; pointer-events: none; }
 .dot circle { fill: var(--c); stroke: #fff; }

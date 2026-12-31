@@ -8,8 +8,8 @@ import os
 from pathlib import Path
 
 EMPTY = {"revision": 0, "floors": [{"id": "floor1", "name": "Ground floor", "rooms": [], "walls": [], "doors": [],
-                                    "furniture": [], "zones": [], "sensors": []}]}
-LISTS = ("rooms", "walls", "doors", "furniture", "zones", "sensors")
+                                    "furniture": [], "zones": [], "sensors": [], "planned": []}]}
+LISTS = ("rooms", "walls", "doors", "furniture", "zones", "sensors", "planned")
 
 
 class Conflict(Exception):
@@ -28,7 +28,8 @@ def check(layout: object) -> dict:
     for floor in layout["floors"]:
         if not isinstance(floor, dict) or not isinstance(floor.get("id"), str) or not isinstance(floor.get("name"), str):
             fail("A floor needs an id and a name")
-        floor.setdefault("walls", [])  # maps saved by 0.1 have none
+        for new in ("walls", "planned"):  # maps saved by older versions have none
+            floor.setdefault(new, [])
         for key in LISTS:
             items = floor.get(key)
             if not isinstance(items, list) or len(items) > 2000:
@@ -36,7 +37,7 @@ def check(layout: object) -> dict:
             for item in items:
                 if not isinstance(item, dict) or not isinstance(item.get("id"), str):
                     fail(f"Something in {key} has no id")
-                numbers = [item.get(k) for k in ("x", "y")] if key in ("sensors", "furniture") else []
+                numbers = [item.get(k) for k in ("x", "y")] if key in ("sensors", "planned", "furniture") else []
                 if key in ("rooms", "zones", "walls"):
                     points = item.get("points")
                     least, most = (2, 2) if key == "walls" else (3, 500)

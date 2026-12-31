@@ -81,6 +81,14 @@ def test_fp400_zigbee_text_positions():
     assert adapters.parse_target_list({"s": '[{"id":1,"x":5,"y":6}]', "a": {}})[0]["y"] == 6
 
 
+def test_each_radar_keeps_its_own_range():
+    home = FakeHome()
+    home.states[f"number.{PRO}_static_presence_max_range"]["state"] = "7.5"
+    specs, states = found(home)
+    live = adapters.snapshot(specs["pro"], states)
+    assert (live["range"], live["static_range"]) == (600, 750)
+
+
 def test_renamed_entities_are_still_recognised():
     home = FakeHome()
     for entity in home.entities:
@@ -111,6 +119,7 @@ def test_store_keeps_good_maps_and_refuses_bad_ones(tmp_path):
     assert (tmp_path / "layout.damaged.json").read_text() == "{half"
     with pytest.raises(ValueError):
         check({"floors": []})
+    assert check(layout())["floors"][0]["planned"] == [], "older maps have no plan yet"
 
 
 async def until(ws, test):

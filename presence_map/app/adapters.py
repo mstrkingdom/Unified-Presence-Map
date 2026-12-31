@@ -20,12 +20,12 @@ UNIT_TO_CM = {"mm": 0.1, "cm": 1.0, "m": 100.0, "km": 100000.0, "in": 2.54, "ft"
 UNUSABLE = {None, "", "unknown", "unavailable", "none"}
 
 # Distances in cm. fov is the full angle across, vfov the full angle up and down; none of the makers gives a vfov
-# for the EP1, FP300 or an unknown sensor, so theirs is a guess. half_width limits how far to either side positions are reported.
+# for the FP300 or an unknown sensor, so theirs is a guess. half_width limits how far to either side positions are reported.
 # ceiling: the FP400 sees a 6 x 5 m oval from 3 m up, which is narrower than its angles on a wall.
 PROFILES: dict[str, dict[str, Any]] = {
     "epp": {"label": "Everything Presence Pro", "fov": 120, "vfov": 70, "range": 600, "tracks": True},
     "epl": {"label": "Everything Presence Lite", "fov": 120, "vfov": 70, "range": 600, "tracks": True},
-    "ep1": {"label": "Everything Presence One", "fov": 120, "vfov": 80, "range": 1000, "tracks": False},
+    "ep1": {"label": "Everything Presence One", "fov": 100, "vfov": 40, "range": 1600, "tracks": False},
     "fp400": {
         "label": "Aqara FP400", "fov": 120, "vfov": 100, "range": 1000, "half_width": 400, "tracks": True,
         "ceiling": {"fov": 79.6, "vfov": 90},
@@ -89,6 +89,7 @@ ZONE_OCCUPIED = re.compile(r"(?:^|_)(software_zone|zone)_(\d+)_(?:occupancy|pres
 SUB_AREA = re.compile(r"(?:^|_)(zone|exclusion|entry|target|assumed|mask)(?:_|$)")
 ANGLE = re.compile(r"(?:^|_)(tracking_sensor_angle|installation_angle)$")
 RANGE = re.compile(r"(?:^|_)(tracking_detection_range|max_distance)$")
+STATIC_RANGE = re.compile(r"(?:^|_)static_presence_max_range$")
 DISTANCE = re.compile(r"(?:^|_)(target_distance|mmwave_target_distance|detection_distance)$")
 KIND = {"zone": "zone", "exclusion_zone": "ignore", "occupancy_mask": "ignore", "exclusion": "ignore",
         "entry_zone": "entry", "entry": "entry"}
@@ -196,6 +197,8 @@ def describe(device: dict, parent: dict | None, own: list[dict], entities: list[
                 refs["angle"] = entity["entity_id"]
             elif match(entity, RANGE) and not any("mmwave" in n for n in names(entity)):
                 refs["range"] = entity["entity_id"]
+            elif match(entity, STATIC_RANGE):
+                refs["static_range"] = entity["entity_id"]
         elif kind == "text" and (m := match(entity, POLY_ZONE)):
             polys[f"{m[1]}:{m[2]}"] = entity["entity_id"]
         elif kind == "switch" and match(entity, re.compile(r"(?:^|_)polygon_zones(?:_enabled)?$")):
@@ -369,7 +372,7 @@ def snapshot(spec: dict, states: dict) -> dict:
     present = is_on(states, refs.get("presence"))
     targets: list[dict] = []
     zones: list[dict] = []
-    live: dict[str, Any] = {"id": spec["id"], "mount": None, "cone": 0, "range": None, "angle": 0.0,
+    live: dict[str, Any] = {"id": spec["id"], "mount": None, "cone": 0, "range": None, "static_range": None, "angle": 0.0,
                             "live_tracking": is_on(states, refs.get("live_tracking")), "distance": None}
 
     if spec["product"] == "fp400":
@@ -409,6 +412,7 @@ def snapshot(spec: dict, states: dict) -> dict:
             targets.append({"id": str(n), "f": y, "r": -x, "type": "person", "still": False})
         live["angle"] = number((states.get(refs.get("angle") or "") or {}).get("s")) or 0.0
         live["range"] = state_cm(states.get(refs.get("range") or ""), "cm")
+        live["static_range"] = state_cm(states.get(refs.get("static_range") or ""), "m")
         zones.extend(ld2450_zones(refs, states))
 
     if refs.get("distance") and spec["source"] is None:
