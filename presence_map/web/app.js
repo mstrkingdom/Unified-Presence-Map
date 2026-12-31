@@ -122,6 +122,7 @@ async function loadLayout() {
   Object.assign(S, { undo: [], redo: [], unsaved: false, problem: null, selected: null, draft: null });
   if (!S.layout.floors.some((f) => f.id === S.floor)) S.floor = S.layout.floors[0].id;
   seedFloors();
+  adoptAliases();
 }
 
 /** A brand new map starts with the floors Home Assistant already knows. */
@@ -152,7 +153,7 @@ function connect() {
       Object.assign(S, { areas: data.areas, floors: data.floors, imperial: data.imperial, connected: data.connected, error: data.error });
       S.sensors = new Map(data.sensors.map((x) => [x.id, x]));
       S.live = new Map(data.connected ? data.live.map((x) => [x.id, x]) : []);
-      if (S.layout) { seedFloors(); render(); if (!fit.done) fit(); }
+      if (S.layout) { seedFloors(); adoptAliases(); render(); if (!fit.done) fit(); }
     } else if (data.type === "live") {
       for (const x of data.live) S.live.set(x.id, x);
       if (S.layout) renderLive();
@@ -160,6 +161,19 @@ function connect() {
       loadLayout().then(render).catch(() => {});
     }
   };
+}
+
+// Home Assistant can hold one sensor several times. If the map has one of the other entries, move it to the one that measures.
+function adoptAliases() {
+  const placed = new Set(S.layout.floors.flatMap((f) => f.sensors.map((p) => p.id)));
+  for (const info of S.sensors.values()) {
+    for (const p of S.layout.floors.flatMap((f) => f.sensors)) {
+      if (!info.aliases.includes(p.id) || placed.has(info.id)) continue;
+      if (S.selected?.kind === "sensors" && S.selected.id === p.id) S.selected.id = info.id;
+      p.id = info.id;
+      placed.add(info.id);
+    }
+  }
 }
 
 // --- sensors ---------------------------------------------------------------

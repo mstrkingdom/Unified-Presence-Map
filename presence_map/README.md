@@ -32,6 +32,13 @@ Updates then show up in Home Assistant like for any other app. Home Assistant ca
 Without that, copy the `presence_map` folder into the `local_apps` folder (`addons` on older versions) and choose
 Check for updates in the same menu.
 
+## Which sensors it lists
+
+Each real sensor once. Home Assistant can keep several device entries for one sensor, one per integration that knows it,
+and it also lists apps and HACS downloads as devices. Entries that share an address or identifier are combined, and software
+and entries without presence or position entities are left out. An old entry whose entities still exist stays in the
+list as Offline until you delete that device in Home Assistant.
+
 ## What it changes in Home Assistant
 
 Nothing by itself. The one thing it can switch is an FP400's Live tracking, and only when you press that button.

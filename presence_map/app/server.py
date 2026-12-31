@@ -20,7 +20,7 @@ TICK = 0.1  # seconds; at most ten updates a second per sensor
 
 
 def public(spec: dict) -> dict:
-    return {k: spec[k] for k in ("id", "name", "product", "label", "tracks", "profile", "hints", "area", "area_id")} | {
+    return {k: spec[k] for k in ("id", "name", "product", "label", "tracks", "profile", "hints", "area", "area_id", "aliases")} | {
         "can_track_live": bool(spec["refs"].get("live_tracking"))}
 
 

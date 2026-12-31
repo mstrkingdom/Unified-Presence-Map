@@ -37,6 +37,7 @@ PROFILES: dict[str, dict[str, Any]] = {
 
 CELL = 50  # FP400 grid cell, cm
 RAR_DOMAIN = "aqara_fp400_matter"
+SOFTWARE = {"hassio", "hacs"}  # installed apps, and what HACS downloaded, are in the device registry too
 
 
 def number(value: Any) -> float | None:
@@ -114,6 +115,11 @@ def classify(device: dict) -> str | None:
     return None
 
 
+def is_software(device: dict) -> bool:
+    """Home Assistant lists apps, HACS downloads and integrations as devices; the names match but nothing is on a wall."""
+    return device.get("entry_type") == "service" or any(i and i[0] in SOFTWARE for i in device.get("identifiers") or [])
+
+
 def pick_presence(entities: list[dict], states: dict) -> str | None:
     """The sensor's whole-area presence entity, never one of its zones."""
     order = {"occupancy": 0, "presence": 1, "motion": 2}
@@ -138,41 +144,72 @@ def pick_presence(entities: list[dict], states: dict) -> str | None:
     return best[1] if best else None
 
 
+def group_devices(devices: list[dict]) -> list[list[dict]]:
+    """One list per physical device.
+
+    Since 2026.8 Home Assistant keeps one entry per integration, so a sensor that ESPHome, a router and Bluetooth all
+    know is in the registry three times. Entries for the same thing share a connection or an identifier.
+    """
+    by_id = {d["id"]: d for d in devices}
+    leader = {d["id"]: d["id"] for d in devices}
+
+    def find(id_: str) -> str:
+        while leader[id_] != id_:
+            id_ = leader[id_]
+        return id_
+
+    first: dict[tuple, str] = {}
+    for device in devices:
+        keys = [("id", *map(str, i)) for i in device.get("identifiers") or []]
+        for kind, value in device.get("connections") or []:
+            keys.append(("mac" if kind in ("mac", "bluetooth") else kind, str(value).lower()))
+        for key in keys:
+            leader[find(device["id"])] = find(first.setdefault(key, device["id"]))
+        # A part of a sensor, or the "radar" device the FP400 Matter integration hangs off the Matter one
+        part_of = device.get("parent_device_id")
+        if part_of in by_id and classify(by_id[part_of]):
+            leader[find(device["id"])] = find(part_of)
+        if is_radar(device) and device.get("via_device_id") in by_id:
+            leader[find(device["id"])] = find(device["via_device_id"])
+    groups: dict[str, list[dict]] = {}
+    for device in devices:
+        groups.setdefault(find(device["id"]), []).append(device)
+    return list(groups.values())
+
+
+def is_radar(device: dict) -> bool:
+    return any(i and i[0] == RAR_DOMAIN for i in device.get("identifiers") or [])
+
+
 def discover(devices: list[dict], entities: list[dict], areas: list[dict], states: dict) -> list[dict]:
-    """Describe every presence sensor Home Assistant knows about."""
+    """Describe every presence sensor Home Assistant knows about, once each."""
     by_device: dict[str, list[dict]] = {}
     for entity in entities:
         if entity.get("device_id"):
             by_device.setdefault(entity["device_id"], []).append(entity)
-    by_id = {d["id"]: d for d in devices}
     area_names = {a["area_id"]: a["name"] for a in areas}
 
-    # The FP400 Matter add-on makes a second "radar" device that hangs off the Matter one: show one sensor.
-    absorbed: dict[str, str] = {}
-    for device in devices:
-        if any(i and i[0] == RAR_DOMAIN for i in device.get("identifiers") or []) and device.get("via_device_id"):
-            absorbed[device["via_device_id"]] = device["id"]
-
     found = []
-    for device in devices:
-        if device.get("disabled_by") or device["id"] in absorbed:
-            continue
-        own = by_device.get(device["id"], [])
-        parent = by_id.get(device.get("via_device_id") or "") if absorbed.get(device.get("via_device_id")) == device["id"] else None
-        everything = own + (by_device.get(parent["id"], []) if parent else [])
-        spec = describe(device, parent, own, everything, states)
+    for group in group_devices([d for d in devices if not d.get("disabled_by") and not is_software(d)]):
+        # The entry that measures stands for the sensor; the others only lend their entities, name and area
+        useful = {d["id"]: len(watched(describe([d], by_device.get(d["id"], []), states) or {"refs": {}})) for d in group}
+        group.sort(key=lambda d: (not is_radar(d), -useful[d["id"]], d["id"]))
+        spec = describe(group, [e for d in group for e in by_device.get(d["id"], [])], states)
         if spec is None:
             continue
-        area_id = device.get("area_id") or (parent or {}).get("area_id")
+        area_id = next((d["area_id"] for d in group if d.get("area_id")), None)
         spec["area_id"] = area_id
         spec["area"] = area_names.get(area_id)
+        spec["aliases"] = [d["id"] for d in group[1:]]
         found.append(spec)
     found.sort(key=lambda s: (s["product"] == "presence", (s["area"] or "~").lower(), s["name"].lower()))
     return found
 
 
-def describe(device: dict, parent: dict | None, own: list[dict], entities: list[dict], states: dict) -> dict | None:
-    product = classify(device) or (classify(parent) if parent else None)
+def describe(group: list[dict], entities: list[dict], states: dict) -> dict | None:
+    """One sensor from its registry entries, the main one first. None if nothing in it senses presence."""
+    device = group[0]
+    product = min(filter(None, map(classify, group)), key=lambda p: p == "tracker", default=None)
     refs: dict[str, Any] = {}
     axes: dict[int, dict[str, str]] = {}
     disabled_axes = False
@@ -211,11 +248,12 @@ def describe(device: dict, parent: dict | None, own: list[dict], entities: list[
     axes = {n: pair for n, pair in axes.items() if len(pair) == 2}
     presence = pick_presence(entities, states)
     hints: list[str] = []
+    listing: list[dict] = []
     source = None
 
     if product == "fp400":
         refs.pop("angle", None)  # on this sensor it is the tilt, not a left/right correction
-        for entity in own:
+        for entity in entities:
             unique = str(entity.get("unique_id") or "")
             if entity.get("platform") == RAR_DOMAIN and not entity.get("disabled_by"):
                 for key, name in (("_targets", "targets"), ("_zones", "zones"), ("_regions", "regions"),
@@ -249,18 +287,20 @@ def describe(device: dict, parent: dict | None, own: list[dict], entities: list[
         hints.append("Its target X and Y sensors are turned off in Home Assistant. Enable them to see live dots."
                      if disabled_axes else "No target X and Y sensors were found, so there are no live dots.")
 
-    if product is None:
-        if presence is None:
-            return None
-        product = "presence"
+    if not (presence or source or disabled_axes or listing):
+        return None  # the name fits, but there is nothing to show
+    product = product or "presence"
     if product in ("fp300", "ep1", "presence"):
         hints.append("This sensor reports whether someone is there, not where they are. "
                      "Its area lights up instead of showing dots.")
 
     profile = PROFILES[product]
+    # The FP400's radar entry is called "... radar"; the sensor itself has the better name
+    named = sorted(group, key=is_radar)
+    name = next((d["name_by_user"] for d in group if d.get("name_by_user")), None) or next((d["name"] for d in named if d.get("name")), None)
     return {
         "id": device["id"],
-        "name": device.get("name_by_user") or (parent or device).get("name_by_user") or (parent or device).get("name") or profile["label"],
+        "name": name or profile["label"],
         "product": product,
         "label": profile["label"] if product not in ("presence", "tracker") else (device.get("model") or profile["label"]),
         "tracks": source is not None,

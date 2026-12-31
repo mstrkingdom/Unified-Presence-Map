@@ -17,18 +17,25 @@ RADAR = "den_aqara_spatial_multi_sensor_fp400_radar"
 MM = 1 / 25.4  # the real system shows these millimetre sensors in inches
 
 
-def device(id_, name, maker, model, area, identifiers=(), via=None, model_id=None):
+def device(id_, name, maker, model, area, identifiers=(), via=None, model_id=None, macs=(), **more):
     return {"id": id_, "name": name, "name_by_user": None, "manufacturer": maker, "model": model, "model_id": model_id,
-            "area_id": area, "identifiers": [list(i) for i in identifiers], "connections": [], "via_device_id": via, "disabled_by": None}
+            "area_id": area, "identifiers": [list(i) for i in identifiers], "connections": [list(m) for m in macs], "via_device_id": via, "parent_device_id": None, "entry_type": None, "disabled_by": None, **more}
 
 
 DEVICES = [
-    device("pro", "Everything Presence Pro aaaaaa", "EverythingSmartTechnology", "Everything Presence Pro", "living_room"),
-    device("old", "Everything Presence Pro bbbbbb", "EverythingSmartTechnology", "Everything Presence Pro", "living_room"),
+    device("pro", "Everything Presence Pro aaaaaa", "EverythingSmartTechnology", "Everything Presence Pro", "living_room", macs=[("mac", "02:00:00:00:00:0a")]),
+    device("old", "Everything Presence Pro bbbbbb", "EverythingSmartTechnology", "Everything Presence Pro", "living_room", macs=[("mac", "02:00:00:00:00:0b")]),
     device("fp300", "Presence Multi-Sensor FP300", "Aqara", "Presence Multi-Sensor FP300", "bedroom", [("matter", "a")], model_id="8197"),
     device("fp400", "Aqara Spatial Multi-Sensor FP400", "Aqara", "Spatial Multi-Sensor FP400", "den", [("matter", "b")], model_id="8201"),
     device("radar", "Aqara Spatial Multi-Sensor FP400 radar", "Aqara", "Spatial Multi-Sensor FP400", "den", [("aqara_fp400_matter", "7")], via="fp400"),
     device("ecobee", "Main Floor", "ecobee", "ecobee3", "kitchen", [("ecobee", "c")]),
+    # The same sensors again through other integrations, and software with matching names: none of these is a sensor
+    device("pro_router", "everything-presence-pro-aaaaaa", "Espressif", None, None, macs=[("mac", "02:00:00:00:00:0a")]),
+    device("pro_bluetooth", "Everything Presence Pro aaaaaa", "Espressif", None, None, macs=[("bluetooth", "02:00:00:00:00:0A")]),
+    device("old_router", "everything-presence-pro-bbbbbb", "Espressif", None, None, macs=[("mac", "02:00:00:00:00:0b")]),
+    device("leftover", "Everything Presence Pro", "EverythingSmartTechnology", "Everything Presence Pro", None, [("other", "x")]),
+    device("configurator", "Everything Presence Zone Configurator", "EverythingSmartHome", "Home Assistant App", None, [("hassio", "zones")], entry_type="service"),
+    device("download", "Aqara FP400 (Matter)", "RAR", "integration", None, [("hacs", "1")], entry_type="service"),
     device("lamp", "Lamp", "Philips", "Hue", "kitchen", [("hue", "d")]),
 ]
 AREAS = [{"area_id": a, "name": n, "floor_id": f} for a, n, f in [
@@ -86,6 +93,10 @@ class FakeHome:
             for axis in "xy":
                 self.add("radar", f"sensor.aqara_spatial_multi_sensor_fp400_radar_target_{n}_{axis}", platform=m, unique=f"{m}_7_target_{n}_{axis}", off=True)
         self.add("ecobee", "binary_sensor.main_floor_occupancy", "on", "ecobee", device_class="occupancy")
+        self.add("pro_router", "device_tracker.everything_presence_pro_aaaaaa", "home", "router")
+        self.add("configurator", "update.everything_presence_zone_configurator_update", "off", "hassio")
+        self.add("configurator", "binary_sensor.everything_presence_zone_configurator_running", "on", "hassio", device_class="running")
+        self.add("download", "update.aqara_fp400_matter_update", "off", "hacs")
         self.add("lamp", "light.lamp", "on", "hue")
 
     async def set(self, entity_id, state, **attributes):

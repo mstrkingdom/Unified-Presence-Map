@@ -10,7 +10,7 @@ sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent / "
 from app import adapters  # noqa: E402
 from app.server import App  # noqa: E402
 from app.store import Conflict, Store, check  # noqa: E402
-from fake_ha import AREAS, DEVICES, MM, PRO, RADAR, FakeHome  # noqa: E402
+from fake_ha import AREAS, DEVICES, MM, PRO, RADAR, FakeHome, device  # noqa: E402
 
 
 def found(home):
@@ -26,6 +26,23 @@ def test_finds_each_sensor_once():
     assert specs["radar"]["refs"]["presence"] == "binary_sensor.aqara_spatial_multi_sensor_fp400_occupancy"
     assert specs["pro"]["refs"]["presence"] == f"binary_sensor.{PRO}_occupancy"
     assert specs["pro"]["area"] == "TV Room"
+
+
+def test_other_entries_of_a_sensor_lend_to_it():
+    specs, _ = found(FakeHome())
+    assert set(specs["pro"]["aliases"]) == {"pro_router", "pro_bluetooth"} and specs["radar"]["aliases"] == ["fp400"]
+    assert specs["radar"]["name"] == "Aqara Spatial Multi-Sensor FP400" and specs["old"]["aliases"] == ["old_router"]
+
+
+def test_a_sensor_split_into_parts_is_one_sensor():
+    home = FakeHome()
+    devices = [*DEVICES, device("part", "Tracking", None, None, None, parent_device_id="pro")]
+    for entity in home.entities:
+        if entity["device_id"] == "pro" and "_target_" in entity["entity_id"]:
+            entity["device_id"] = "part"
+    states = {k: {"s": v["state"], "a": v["attributes"]} for k, v in home.states.items()}
+    pros = [s for s in adapters.discover(devices, home.entities, AREAS, states) if s["product"] == "epp"]
+    assert len(pros) == 2 and all(s["tracks"] and s["refs"]["presence"] for s in pros)
 
 
 def test_pro_target_in_inches_lands_in_its_millimetre_zone():
