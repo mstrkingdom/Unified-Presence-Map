@@ -19,18 +19,20 @@ from typing import Any
 UNIT_TO_CM = {"mm": 0.1, "cm": 1.0, "m": 100.0, "km": 100000.0, "in": 2.54, "ft": 30.48, "yd": 91.44}
 UNUSABLE = {None, "", "unknown", "unavailable", "none"}
 
-# fov in degrees, distances in cm. half_width limits how far to either side positions are reported.
+# Distances in cm. fov is the full angle across, vfov the full angle up and down; none of the makers gives a vfov
+# for the EP1, FP300 or an unknown sensor, so theirs is a guess. half_width limits how far to either side positions are reported.
+# ceiling: the FP400 sees a 6 x 5 m oval from 3 m up, which is narrower than its angles on a wall.
 PROFILES: dict[str, dict[str, Any]] = {
-    "epp": {"label": "Everything Presence Pro", "fov": 120, "range": 600, "tracks": True},
-    "epl": {"label": "Everything Presence Lite", "fov": 120, "range": 600, "tracks": True},
-    "ep1": {"label": "Everything Presence One", "fov": 120, "range": 1000, "tracks": False},
+    "epp": {"label": "Everything Presence Pro", "fov": 120, "vfov": 70, "range": 600, "tracks": True},
+    "epl": {"label": "Everything Presence Lite", "fov": 120, "vfov": 70, "range": 600, "tracks": True},
+    "ep1": {"label": "Everything Presence One", "fov": 120, "vfov": 80, "range": 1000, "tracks": False},
     "fp400": {
-        "label": "Aqara FP400", "fov": 120, "range": 1000, "half_width": 400, "tracks": True,
-        "ceiling": {"depth": 600, "width": 500},
+        "label": "Aqara FP400", "fov": 120, "vfov": 100, "range": 1000, "half_width": 400, "tracks": True,
+        "ceiling": {"fov": 79.6, "vfov": 90},
     },
-    "fp300": {"label": "Aqara FP300", "fov": 120, "range": 600, "tracks": False},
-    "tracker": {"label": "Tracking sensor", "fov": 120, "range": 600, "tracks": True},
-    "presence": {"label": "Presence sensor", "fov": 100, "range": 500, "tracks": False},
+    "fp300": {"label": "Aqara FP300", "fov": 120, "vfov": 120, "range": 600, "tracks": False},
+    "tracker": {"label": "Tracking sensor", "fov": 120, "vfov": 70, "range": 600, "tracks": True},
+    "presence": {"label": "Presence sensor", "fov": 100, "vfov": 80, "range": 500, "tracks": False},
 }
 
 CELL = 50  # FP400 grid cell, cm

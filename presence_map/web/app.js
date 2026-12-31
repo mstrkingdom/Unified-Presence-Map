@@ -170,11 +170,14 @@ function shapeOf(placed) {
   const info = S.sensors.get(placed.id), live = S.live.get(placed.id);
   const profile = info?.profile || placed.profile || { fov: 120, range: 600 };
   const mount = placed.mount || (live?.mount === "ceiling" ? "ceiling" : "wall");
+  const ceiling = mount === "ceiling", usual = { ...profile, ...(ceiling && profile.ceiling?.fov ? profile.ceiling : {}) };
+  // A wall sensor sits right on the edge of its room, so look a little into it
+  const top = G.ceilingAt(G.toMap(placed, ceiling ? 0 : 20, 0), findPlaced(placed.id)?.floor || floor(), S.layout.floors);
   return {
-    fov: placed.fov || profile.fov,
+    fov: placed.fov || usual.fov, vfov: placed.vfov || usual.vfov || 70,
     range: placed.range || (live?.range > 0 ? live.range : profile.range),
-    halfWidth: profile.half_width, cone: live?.cone || 0, mount,
-    ceiling: mount === "ceiling" ? (!placed.range && profile.ceiling) || true : false,
+    halfWidth: profile.half_width, cone: live?.cone || 0, mount, ceiling, top,
+    height: ceiling ? top : Math.min(top, placed.height || 150), tilt: ceiling ? 90 : placed.tilt || 0,
   };
 }
 
@@ -265,8 +268,11 @@ function renderMap() {
 
   const segments = wallLines;
   layers.coverage.replaceChildren(...f.sensors.map((p) => {
-    const shape = shapeOf(p), angle = S.live.get(p.id)?.angle || 0;
-    return s("polygon", { points: path(G.coverage(p, shape, p.through ? [] : segments, angle)), class: "coverage", style: `--c:${p.color}`, "data-cover": p.id });
+    const view = [p, shapeOf(p), p.through ? [] : segments, S.live.get(p.id)?.angle || 0], ground = G.footprint(...view);
+    return s("g", { class: "seen", style: `--c:${p.color}`, "data-cover": p.id },
+      s("polygon", { points: path(G.coverage(...view)), class: "coverage" }),
+      ...ground.areas.map((a) => s("polygon", { points: path(a), class: "ground" })),
+      ...ground.lines.map((l) => s("polyline", { points: path(l), class: "ground-edge" })));
   }));
   layers.native.replaceChildren(...f.sensors.filter((p) => !p.hideZones).flatMap((p) => {
     const live = S.live.get(p.id);
@@ -288,6 +294,8 @@ function renderMap() {
       s("title", {}, S.sensors.get(p.id)?.name || p.name));
   }));
   drawHandles();
+  const ground = $("inspector").querySelector("[data-ground]");
+  if (ground && S.selected?.kind === "sensors" && item()) ground.textContent = groundText(item());
   S.shapes = liveShape();
   renderLive(true);
 }
@@ -512,6 +520,9 @@ function renderSidebar() {
     ...lost.map(({ p, f }) => h("button", { className: "sensor-row", style: `--c:${p.color}`, onclick: () => { S.floor = f.id; S.selected = { kind: "sensors", id: p.id }; render(); } }, h("span", { className: "swatch" }), h("span", {}, p.name))),
     S.mode === "edit" && h("h2", {}, "This floor"),
     S.mode === "edit" && h("label", {}, h("span", {}, "Name"), h("input", { value: floor().name, maxLength: 40, onchange: (e) => change(() => { floor().name = e.target.value.trim() || "Floor"; }) })),
+    S.mode === "edit" && h("div", { className: "pair" },
+      heightField("Ceiling height", floor().ceiling || null, (cm) => { floor().ceiling = cm; }, show(244)),
+      heightField("Under a floor above", floor().ceilingUnder || null, (cm) => { floor().ceilingUnder = cm; }, show(floor().ceiling || 244))),
     S.mode === "edit" && h("div", { className: "actions" },
       S.layout.floors.length > 1 && h("button", { className: "danger", onclick: () => change(() => {
         S.layout.floors = S.layout.floors.filter((f) => f.id !== floor().id); S.floor = S.layout.floors[0].id; S.selected = null;
@@ -577,6 +588,37 @@ function angleField(label, value, apply) {
   return h("label", {}, h("span", {}, label), h("input", { type: "range", min: 0, max: 359, value: Math.round((value + 360) % 360), oninput: live, onchange: (e) => { live(e); angleField.busy = false; changed(); } }));
 }
 
+/** Heights are short, so a bare number is read as inches or centimetres. */
+function heightField(label, value, apply, placeholder = "", most = 2000) {
+  return h("label", {}, h("span", {}, label), h("input", { value: value ? show(value) : "", placeholder, onchange: (e) => {
+    const typed = e.target.value.trim(), bare = /^\d+([.,]\d+)?$/.test(typed) ? Number(typed.replace(",", ".")) : 0;
+    const cm = bare >= 20 ? bare * (S.imperial ? 2.54 : 1) : typed ? parse(typed, S.imperial) : null;
+    if (typed ? cm > 0 && cm <= most + 0.5 : placeholder) change(() => apply(cm));
+    else { renderInspector(); if (cm > most) notice(`That is above the ceiling, which is ${show(most)} high there.`); }
+  } }));
+}
+
+const tiltText = (deg) => (deg ? `${Math.abs(deg)}° ${deg > 0 ? "down" : "up"}` : "level");
+
+function tiltField(it) {
+  const label = h("span", {}, `Tilt: ${tiltText(it.tilt || 0)}`);
+  const live = (e) => {
+    if (!angleField.busy) { remember(); angleField.busy = true; }
+    it.tilt = Number(e.target.value);
+    label.textContent = `Tilt: ${tiltText(it.tilt)}`;
+    renderMap();
+  };
+  return h("label", {}, label, h("input", { type: "range", min: -90, max: 90, value: it.tilt || 0, oninput: live, onchange: (e) => { live(e); angleField.busy = false; changed(); } }));
+}
+
+const degrees = (label, it, key, usual) => h("label", {}, h("span", {}, label), h("input", { type: "number", min: 10, max: 180, value: it[key] || "", placeholder: Math.round(usual), onchange: (e) => change(() => { const v = Number(e.target.value); it[key] = v >= 10 && v <= 180 ? v : null; }) }));
+
+function groundText(it) {
+  const { ahead } = G.footprint(it, shapeOf(it), it.through ? [] : G.walls(built(), floor().doors), S.live.get(it.id)?.angle || 0);
+  if (shapeOf(it).ceiling) return "The dashed line is where its view meets the floor.";
+  return `The dashed line is where its view meets the floor. ${ahead ? `Straight ahead it sees the floor from ${show(ahead[0])} to ${show(ahead[1])} away.` : "Straight ahead it does not reach the floor."}`;
+}
+
 function removeButton() {
   return h("button", { className: "danger", onclick: removeSelected }, S.selected.kind === "sensors" ? "Take off the map" : "Delete");
 }
@@ -608,9 +650,14 @@ function renderInspector() {
         h("label", {}, h("span", {}, "Mounted on"), h("select", { onchange: (e) => change(() => { it.mount = e.target.value; }) },
           ...[["wall", "Wall or corner"], ["ceiling", "Ceiling"]].map(([v, t]) => h("option", { value: v, selected: shape.mount === v }, t)))),
         angleField("Direction", it.heading, (v) => { it.heading = G.norm(v); }),
+        shape.ceiling ? h("p", { className: "muted" }, `The ceiling is ${show(shape.top)} high here. Change that under This floor, or in the room.`) : tiltField(it),
         h("div", { className: "pair" },
-          lengthField("Range", it.range || null, (cm) => { it.range = cm; }, show(shape.range)),
-          shape.mount !== "ceiling" && h("label", {}, h("span", {}, "Width of view (°)"), h("input", { type: "number", min: 10, max: 180, value: it.fov || "", placeholder: shape.fov, onchange: (e) => change(() => { const v = Number(e.target.value); it.fov = v >= 10 && v <= 180 ? v : null; }) }))),
+          !shape.ceiling && heightField("Height above floor", it.height || null, (cm) => { it.height = cm; }, show(shape.height), shape.top),
+          lengthField("Range", it.range || null, (cm) => { it.range = cm; }, show(shape.range))),
+        h("div", { className: "pair" },
+          degrees(shape.ceiling ? "View side to side (°)" : "Width of view (°)", it, "fov", shape.fov),
+          degrees(shape.ceiling ? "View front to back (°)" : "Height of view (°)", it, "vfov", shape.vfov)),
+        h("p", { className: "muted", "data-ground": "" }, groundText(it)),
         check("Walls block its view", !it.through, (v) => { it.through = !v; }),
         info?.tracks && check("Swap left and right", Boolean(it.mirror), (v) => { it.mirror = v; }),
         info?.tracks && h("p", { className: "muted" }, "To check left and right, walk to one side of the sensor. If the dot goes the other way, tick this."),
@@ -628,6 +675,7 @@ function renderInspector() {
       const stretch = (axis, from, size) => (cm) => { it.points = it.points.map((p) => p.map((v, i) => (i === axis ? from + ((v - from) * cm) / size : v))); };
       fields.push(h("div", { className: "pair" }, lengthField("Across", b.w, stretch(0, b.x, b.w)), lengthField("Down", b.h, stretch(1, b.y, b.h))));
     }
+    if (kind === "rooms") fields.push(heightField("Ceiling height", it.ceiling || null, (cm) => { it.ceiling = cm; }, show(G.ceilingAt(G.labelPoint(it.points), floor(), S.layout.floors))));
     fields.push(h("p", { className: "muted" }, "Drag the bar on a wall to move it; rooms that share the wall follow (hold Shift to move only this one). Drag a corner to move it. Double-click a bar to add a corner there, or a corner to remove it."));
   } else if (kind === "walls") {
     fields.push(h("p", { className: "muted" }, "Drag an end to move it."));

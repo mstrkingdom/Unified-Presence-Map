@@ -60,7 +60,7 @@ input:not([type=checkbox]):not([type=range]), select { width: 100%; min-height: 
 input[type=range] { width: 100%; accent-color: var(--accent); }
 label.check { display: flex; gap: 8px; align-items: center; }
 label.check > span { margin: 0; color: inherit; font-size: inherit; }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; margin: 10px 0; }
 .pair label { margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
 .note { margin: 10px 0; padding: 8px 10px; border-radius: 7px; background: var(--bg); color: var(--muted); font-size: 13px; }
@@ -80,9 +80,12 @@ label.check > span { margin: 0; color: inherit; font-size: inherit; }
 .selected { stroke: var(--accent) !important; stroke-width: 2.5px !important; vector-effect: non-scaling-stroke; }
 .name { fill: var(--ink); text-anchor: middle; pointer-events: none; }
 .name.sub { fill: var(--muted); }
-.coverage { fill: var(--c); fill-opacity: .10; stroke: var(--c); stroke-opacity: .55; vector-effect: non-scaling-stroke; pointer-events: none; transition: fill-opacity .3s; }
-.coverage.glow { fill-opacity: .32; }
-.coverage.offline { fill-opacity: .03; stroke-dasharray: 4 4; }
+.coverage { fill: var(--c); fill-opacity: .06; stroke: var(--c); stroke-opacity: .35; vector-effect: non-scaling-stroke; pointer-events: none; transition: fill-opacity .3s; }
+.ground { fill: var(--c); fill-opacity: .10; pointer-events: none; transition: fill-opacity .3s; }
+.ground-edge { fill: none; stroke: var(--c); stroke-width: 2; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke; pointer-events: none; }
+.seen.glow .coverage { fill-opacity: .22; }
+.seen.glow .ground { fill-opacity: .16; }
+.seen.offline { opacity: .45; }
 .native { fill: var(--c); fill-opacity: .10; pointer-events: none; }
 .native.on { fill-opacity: .35; }
 .native.ignore { fill: #888; fill-opacity: .22; }

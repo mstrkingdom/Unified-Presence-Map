@@ -152,40 +152,142 @@ function reachOf(x, y, cos, sin, limit, segments) {
 }
 
 /**
- * The floor area a sensor can see, as a polygon.
- * shape: { fov, range, halfWidth?, cone?, ceiling?: {depth, width} | true }
- * segments: walls that stop it, or [] to look straight through them.
+ * A sensor's view as a cone with an oval cross-section, in the room's own height.
+ * shape: { fov, vfov, range, height, top, tilt, ceiling, halfWidth?, cone? }
+ * fov and vfov are the full angles across and up-down, tilt is degrees down from level, range is along the beam,
+ * height and top (the ceiling) are above the floor. On a ceiling it looks straight down, vfov running along its heading.
  */
-export function coverage(place, shape, segments, angle = 0) {
-  const heading = place.heading + angle;
-  const middle = heading + (shape.ceiling ? 0 : (place.mirror ? -1 : 1) * (shape.cone || 0));
-  const full = Boolean(shape.ceiling) || shape.fov >= 360;
-  const half = full ? 180 : shape.fov / 2;
+function beam(place, shape, segments, angle) {
+  const heading = place.heading + angle, ceiling = Boolean(shape.ceiling);
+  const middle = heading + (ceiling ? 0 : (place.mirror ? -1 : 1) * (shape.cone || 0));
+  const { range, top = 244 } = shape, h = Math.max(0, Math.min(top, ceiling ? top : shape.height ?? 150));
+  const tilt = rad(ceiling ? 90 : shape.tilt || 0), ct = Math.cos(tilt), st = Math.sin(tilt);
+  const A = Math.tan(rad(Math.min(89, shape.fov / 2))), B = Math.tan(rad(Math.min(89, (shape.vfov ?? 70) / 2)));
   // Start just off the wall the sensor hangs on, so that wall does not block it
-  const x = place.x + (full ? 0 : 4 * Math.cos(rad(middle))), y = place.y + (full ? 0 : 4 * Math.sin(rad(middle)));
-  const angles = [];
-  for (let a = -half; a <= half; a += 2) angles.push(a);
-  if (!full) angles.push(half);
-  for (const segment of segments) {
-    for (const p of segment) {
-      const a = norm((Math.atan2(p[1] - y, p[0] - x) * 180) / Math.PI - middle);
-      if (Math.abs(a) <= half) angles.push(a - 0.02, a, a + 0.02);
-    }
-  }
-  const points = [...new Set(angles)].filter((a) => Math.abs(a) <= half).sort((m, n) => m - n).map((a) => {
-    const direction = rad(middle + a), own = rad(middle + a - heading);
-    let limit = shape.range;
-    if (shape.ceiling && shape.ceiling !== true) {
-      limit = Math.min(shape.ceiling.depth / 2 / Math.max(1e-6, Math.abs(Math.cos(own))),
-                       shape.ceiling.width / 2 / Math.max(1e-6, Math.abs(Math.sin(own))));
-    } else if (shape.halfWidth && !shape.cone) {
-      limit = Math.min(limit, shape.halfWidth / Math.max(1e-6, Math.abs(Math.sin(own))));
-    }
-    const cos = Math.cos(direction), sin = Math.sin(direction);
-    const reach = reachOf(x, y, cos, sin, limit, segments);
-    return [x + cos * reach, y + sin * reach];
+  const off = ceiling ? 0 : 4, x = place.x + off * Math.cos(rad(middle)), y = place.y + off * Math.sin(rad(middle));
+  const holds = (f, r, z) => {
+    const a = f * ct - z * st, v = f * st + z * ct;
+    return a > -1e-9 && Math.hypot(r / A, v / B) <= a * (1 + 1e-9) + 1e-9;
+  };
+  /** How far along the floor a direction (degrees from the middle) goes before a wall or the sideways limit. */
+  const free = (a) => {
+    let limit = range;
+    if (shape.halfWidth && !shape.cone && !ceiling) limit = Math.min(limit, shape.halfWidth / Math.max(1e-6, Math.abs(Math.sin(rad(a)))));
+    return reachOf(x, y, Math.cos(rad(middle + a)), Math.sin(rad(middle + a)), limit, segments);
+  };
+  const at = (a, far) => [x + Math.cos(rad(middle + a)) * far, y + Math.sin(rad(middle + a)) * far];
+  /** Lines along the surface of the cone, as [forward, right, up]. */
+  const edge = (steps) => Array.from({ length: steps }, (_, i) => {
+    const t = (i / steps) * 2 * Math.PI, r = A * Math.cos(t), v = B * Math.sin(t);
+    return [ct + v * st, r, v * ct - st];
   });
-  return full ? points : [[place.x, place.y], ...points];
+  /** Directions worth a ray: an even fan, both sides of every wall end, and `more`. */
+  const fan = (half, more = []) => {
+    const list = [...more];
+    for (let a = -half; a <= half; a += 2) list.push(a);
+    for (const p of segments.flat()) {
+      const a = norm((Math.atan2(p[1] - y, p[0] - x) * 180) / Math.PI - middle);
+      list.push(a - 0.02, a, a + 0.02);
+    }
+    return [...new Set(list)].filter((a) => Math.abs(a) <= half).sort((m, n) => m - n);
+  };
+  return { h, top, range, ct, st, A, B, holds, free, at, edge, fan };
+}
+
+const turnOf = (f, r) => (Math.atan2(r, f) * 180) / Math.PI;
+
+/** Everything a sensor can see at any height between floor and ceiling, from above, as a polygon. */
+export function coverage(place, shape, segments, angle = 0) {
+  const { h, top, range, holds, free, at, edge, fan } = beam(place, shape, segments, angle);
+  const round = holds(0, 0, -1) || holds(0, 0, 1);
+  const reach = (up) => {
+    const e = rad(up), flat = range * Math.cos(e);
+    if (Math.abs(up) < 1e-6) return flat;
+    return Math.max(0, Math.min(flat, (up < 0 ? h : top - h) / Math.tan(Math.abs(e))));
+  };
+  const seen = (a, up) => { const c = Math.cos(rad(up)); return holds(c * Math.cos(rad(a)), c * Math.sin(rad(a)), Math.sin(rad(up))); };
+  /** The most level line of sight in a direction gets furthest. */
+  const level = (a) => {
+    if (seen(a, 0)) return 0;
+    for (let k = 1; k <= 90; k++) {
+      for (const way of [-1, 1]) {
+        if (!seen(a, way * k)) continue;
+        let out = k - 1, good = k;
+        for (let i = 0; i < 12; i++) { const mid = (out + good) / 2; if (seen(a, way * mid)) good = mid; else out = mid; }
+        return way * good;
+      }
+    }
+    return null;
+  };
+  let half = 180;
+  const known = new Map();
+  if (!round) {
+    // The outermost lines of the cone, found exactly: a ray there would only just touch it
+    const lines = edge(720).map(([f, r, z]) => [turnOf(f, r), (Math.atan2(z, Math.hypot(f, r)) * 180) / Math.PI]);
+    const side = lines.reduce((m, l) => (l[0] > m[0] ? l : m));
+    half = side[0];
+    known.set(half, side[1]).set(-half, side[1]);
+  }
+  // The reach can drop steeply towards the sides, so look closer there
+  const close = round ? [] : [0.05, 0.1, 0.2, 0.4, 0.7, 1, 1.4, 2, 3].flatMap((d) => [half - d, d - half]);
+  const points = fan(half, [...known.keys(), ...close]).flatMap((a) => {
+    const up = known.get(a) ?? level(a);
+    return up === null ? [] : [at(a, Math.min(reach(up), free(a)))];
+  });
+  return round ? points : [[place.x, place.y], ...points];
+}
+
+/**
+ * Where the cone meets the floor.
+ * areas: the seen floor, as polygons. lines: the edge of the cone on the floor (a conic section), where range and walls leave it.
+ * ahead: nearest and furthest floor straight ahead, or null.
+ */
+export function footprint(place, shape, segments, angle = 0) {
+  const { h, range, ct, st, A, B, holds, free, at, edge, fan } = beam(place, shape, segments, angle);
+  const none = { areas: [], lines: [], ahead: null };
+  if (h >= range || h <= 0) return none;
+  const far = Math.sqrt(range * range - h * h);
+  /** The stretch of floor inside the cone in one direction, from solving the cone's equation there. */
+  const stretch = (a) => {
+    const c = Math.cos(rad(a)), s = Math.sin(rad(a));
+    const p = (s * s) / (A * A) + (c * c * st * st) / (B * B) - c * c * ct * ct, q = -2 * c * h * st * ct * (1 / (B * B) + 1), k = h * h * ((ct * ct) / (B * B) - st * st);
+    const root = Math.sqrt(q * q - 4 * p * k), roots = Math.abs(p) < 1e-12 ? [-k / q] : [(-q - root) / (2 * p), (-q + root) / (2 * p)];
+    const cuts = [0, ...roots.filter((v) => v > 0 && v < far).sort((m, n) => m - n), far];
+    const parts = cuts.slice(1).map((to, i) => [cuts[i], to]).filter(([m, n]) => n - m > 1e-6 && holds(((m + n) / 2) * c, ((m + n) / 2) * s, -h));
+    return parts.length ? [parts[0][0], parts.at(-1)[1]] : null;
+  };
+  const rim = edge(240).filter((d) => d[2] < -1e-6).map(([f, r, z]) => ({ a: turnOf(f, r), far: (Math.hypot(f, r) * h) / -z }));
+  const round = holds(0, 0, -1), areas = [];
+  let run = [];
+  const finish = () => { if (run.length > 1) areas.push([...run.map((p) => p[1]), ...(round ? [] : run.map((p) => p[0]).reverse())]); run = []; };
+  for (const a of fan(180, rim.filter((p) => p.far < far).map((p) => p.a))) {
+    const part = stretch(a), stop = part && free(a);
+    if (part && stop > part[0]) run.push([at(a, part[0]), at(a, Math.min(stop, part[1]))]);
+    else finish();
+  }
+  finish();
+  // All the way round once, then cut where range or a wall comes first
+  const all = edge(1440).map(([f, r, z]) => {
+    if (z > -1e-6) return null;
+    const a = turnOf(f, r), away = (Math.hypot(f, r) * h) / -z;
+    return away <= far && away <= free(a) + 0.5 ? at(a, away) : null;
+  });
+  const gap = all.indexOf(null), order = gap < 0 ? [...all, all[0]] : [...all.slice(gap), ...all.slice(0, gap), null], lines = [];
+  let line = [];
+  for (const p of order) { if (p) line.push(p); else { if (line.length > 1) lines.push(line); line = []; } }
+  if (line.length > 1) lines.push(line);
+  const front = stretch(0), stop = free(0);
+  return { areas, lines, ahead: front && stop > front[0] ? [front[0], Math.min(stop, front[1])] : null };
+}
+
+/** Height of the ceiling over a spot: the room's own, else lower where a floor lies on top, else the floor's. */
+export function ceilingAt(point, floor, floors) {
+  const room = floor.rooms.find((r) => inside(point, r.points));
+  if (room?.ceiling) return room.ceiling;
+  const order = floors.indexOf(floor);
+  const above = (f, i) => (Number.isFinite(f.elevation) && Number.isFinite(floor.elevation) ? f.elevation > floor.elevation : i > order);
+  if (floor.ceilingUnder && floors.some((f, i) => above(f, i) && f.rooms.some((r) => inside(point, r.points)))) return floor.ceilingUnder;
+  return floor.ceiling || 244;
 }
 
 /** Rooms with someone in them: a dot inside, or a sensor without dots that says yes. */

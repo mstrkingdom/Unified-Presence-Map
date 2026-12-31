@@ -46,8 +46,11 @@ test("coverage follows the range and the FP400's side limit", () => {
   const place = { x: 0, y: 0, heading: 0 };
   const wide = G.coverage(place, { fov: 120, range: 1000, halfWidth: 400 }, []);
   assert.ok(Math.max(...wide.map((p) => Math.abs(p[1]))) < 412);
-  const top = G.bounds(G.coverage(place, { fov: 120, range: 1000, ceiling: { depth: 600, width: 500 } }, []));
-  near([top.w, top.h], [600, 500], 15);
+  // 6 x 5 m from 3 m up, and in proportion from a lower ceiling
+  for (const [top, w, h] of [[300, 600, 500], [234, 468, 390]]) {
+    const box = G.bounds(G.coverage(place, { fov: 79.6, vfov: 90, range: 1000, ceiling: true, top }, []));
+    near([box.w, box.h], [w, h], 2);
+  }
 });
 
 test("a door keeps to its wall", () => {
@@ -100,4 +103,60 @@ test("triangles fill an outline with inner corners exactly", () => {
     assert.equal(list.length, points.length - 2);
     near([list.reduce((sum, t) => sum + Math.abs(G.area(t.map((i) => points[i]))), 0)], [Math.abs(G.area(points))]);
   }
+});
+
+test("the view and its floor area match the cone, tilted any way", () => {
+  const place = { x: 0, y: 0, heading: 30 }, tan = (d) => Math.tan(G.rad(d));
+  // Independent check: the angle from the beam's middle to a point, across and up-down
+  const sees = (shape, [mx, my], z) => {
+    const c = Math.cos(G.rad(30)), s = Math.sin(G.rad(30)), x = mx - 4 * c, y = my - 4 * s, up = z - shape.height;
+    const f = x * c + y * s, r = y * c - x * s, t = G.rad(shape.tilt), deep = f * Math.cos(t) - up * Math.sin(t), over = f * Math.sin(t) + up * Math.cos(t);
+    return deep > 0 && (r / deep / tan(shape.fov / 2)) ** 2 + (over / deep / tan(shape.vfov / 2)) ** 2 < 1 && Math.hypot(f, r, up) < shape.range;
+  };
+  for (const tilt of [-40, -10, 0, 15, 40, 60, 90]) {
+    for (const [fov, vfov] of [[120, 70], [80, 100], [60, 60]]) {
+      const shape = { fov, vfov, tilt, range: 600, height: 180, top: 244 };
+      const ground = G.footprint(place, shape, []), whole = G.coverage(place, shape, []);
+      let wrongFloor = 0, wrongView = 0, onFloor = 0;
+      for (let x = -595; x < 600; x += 17) for (let y = -595; y < 600; y += 17) {
+        const floor = sees(shape, [x, y], 0);
+        onFloor += floor;
+        wrongFloor += floor !== ground.areas.some((a) => G.inside([x, y], a));
+        const any = Array.from({ length: 123 }, (_, i) => i * 2).some((z) => sees(shape, [x, y], z));
+        if (any && !G.inside([x, y], whole)) wrongView++;
+      }
+      assert.ok(wrongFloor <= 12, `floor, tilt ${tilt}, ${fov}x${vfov}: ${wrongFloor} of ${onFloor} differ`);
+      assert.ok(wrongView <= 12, `view, tilt ${tilt}, ${fov}x${vfov}: ${wrongView} missing`);
+      assert.equal(onFloor > 0, ground.areas.length > 0);
+    }
+  }
+});
+
+test("the dashed line is the conic section, cut by range and walls", () => {
+  const place = { x: 0, y: 0, heading: 0 };
+  // Straight down: a whole oval of height x tangent
+  const [ring, ...rest] = G.footprint(place, { fov: 90, vfov: 60, range: 900, ceiling: true, top: 200 }, []).lines;
+  assert.equal(rest.length, 0);
+  near([G.bounds(ring).w, G.bounds(ring).h], [2 * 200 * Math.tan(G.rad(30)), 400], 0.1);
+  near(ring[0], ring.at(-1));
+  // Level on a wall: the lower edge of the view, a hyperbola that opens away and ends at the range
+  const level = G.footprint(place, { fov: 120, vfov: 70, range: 600, height: 150, tilt: 0 }, []);
+  assert.equal(level.lines.length, 1);
+  near(level.ahead, [150 / Math.tan(G.rad(35)), Math.sqrt(600 ** 2 - 150 ** 2)], 0.01);
+  assert.ok(Math.abs(Math.min(...level.lines[0].map((p) => p[0])) - 4 - level.ahead[0]) < 0.1);
+  assert.ok(Math.max(...level.lines[0].map((p) => Math.hypot(p[0] - 4, p[1]))) > 575);
+  // Tilting down brings it nearer; looking up it never gets there
+  assert.ok(G.footprint(place, { fov: 120, vfov: 70, range: 600, height: 150, tilt: 20 }, []).ahead[0] < level.ahead[0]);
+  assert.deepEqual(G.footprint(place, { fov: 60, vfov: 60, range: 600, height: 150, tilt: -45 }, []), { areas: [], lines: [], ahead: null });
+  // A wall in front of the near edge hides the floor
+  assert.equal(G.footprint(place, { fov: 60, vfov: 60, range: 600, height: 150, tilt: 0 }, [[[100, -900], [100, 900]]]).areas.length, 0);
+});
+
+test("a ceiling is lower where another floor lies on top", () => {
+  const upper = { rooms: [room("u", 0, 0, 400, 300)] }, lower = { ceilingUnder: 234, rooms: [room("a", 0, 0, 800, 300), { ...room("b", 0, 300, 800, 300), ceiling: 500 }] };
+  const at = (p) => G.ceilingAt(p, lower, [lower, upper]);
+  assert.deepEqual([at([100, 100]), at([600, 100]), at([100, 400])], [234, 244, 500]);
+  assert.equal(G.ceilingAt([100, 100], lower, [upper, lower]), 244);
+  // Known heights win over the order in the list
+  assert.equal(G.ceilingAt([100, 100], { ...lower, elevation: 0 }, [{ ...upper, elevation: 0 }]), 244);
 });

@@ -82,7 +82,10 @@ export async function readSh3d(blob, uid) {
 export function floorsOf(home, uid) {
   const num = (el, key, other = 0) => { const v = Number.parseFloat(el.getAttribute(key)); return Number.isFinite(v) ? v : other; };
   const all = (tag) => [...home.getElementsByTagName(tag)];
-  const levels = all("level").map((el) => ({ key: el.getAttribute("id"), name: el.getAttribute("name") || "Floor", elevation: num(el, "elevation"), index: num(el, "elevationIndex") }));
+  /** A height this app wrote next to what the format has a place for. */
+  const own = (el, key) => { const p = [...el.children].find((c) => c.nodeName === "property" && c.getAttribute("name") === key); return (p && num(p, "value")) || undefined; };
+  const levels = all("level").map((el) => ({ key: el.getAttribute("id"), name: el.getAttribute("name") || "Floor", elevation: num(el, "elevation"), index: num(el, "elevationIndex"),
+    ceiling: num(el, "height") || undefined, ceilingUnder: own(el, "presenceMapCeilingUnder") }));
   levels.sort((a, b) => a.elevation - b.elevation || a.index - b.index);
   const first = levels[0]?.key ?? null;
   if (!levels.length) levels.push({ key: null, name: home.getAttribute("name")?.replace(/^.*[\\/]|\.sh3d$/gi, "") || "Floor", elevation: 0 });
@@ -98,6 +101,7 @@ export function floorsOf(home, uid) {
     })).filter((w) => dist(...w.points) > 1);
     const rooms = on("room", level).map((el, i) => ({
       id: uid(), name: (el.getAttribute("name") || `Room ${i + 1}`).trim().slice(0, 60),
+      ...(own(el, "presenceMapCeiling") ? { ceiling: own(el, "presenceMapCeiling") } : {}),
       points: tidy(toCentreLines([...el.getElementsByTagName("point")].map((p) => [num(p, "x"), num(p, "y")]), lines)),
     })).filter((r) => r.points.length >= 3);
     const walls = lines.filter((w) => !covered(w.points, rooms, w.thick / 2 + 8)).map((w) => ({ id: uid(), points: w.points }));
@@ -110,7 +114,8 @@ export function floorsOf(home, uid) {
     });
     const furniture = on("pieceOfFurniture", level).filter((el) => num(el, "elevation") < 150 && ((num(el, "width") >= 15 && num(el, "depth") >= 15) || shapeOf(el).shape) && el.getAttribute("visible") !== "false")
       .map((el) => ({ id: uid(), name: (el.getAttribute("name") ?? "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), w: num(el, "width"), d: num(el, "depth"), turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360, ...(el.getAttribute("movable") === "false" ? { fixed: true } : {}), ...shapeOf(el) }));
-    return { name: level.name, elevation: level.elevation, rooms, walls, doors, furniture };
+    const heights = Object.fromEntries(["ceiling", "ceilingUnder"].filter((k) => level[k]).map((k) => [k, level[k]]));
+    return { name: level.name, elevation: level.elevation, ...heights, rooms, walls, doors, furniture };
   }).filter((f) => f.rooms.length || f.walls.length || f.furniture.length);
 }
 
@@ -243,9 +248,9 @@ export function writeSh3d(floors, name = "Home") {
   const levels = [], things = [], walls = [], rooms = [], models = { ...MODELS };
   let ids = 0, elevation = 0;
   floors.forEach((f, i) => {
-    const level = `level${i}`;
-    levels.push(tag("level", { id: level, name: f.name, elevation: f.elevation ?? elevation, floorThickness: SLAB, height: HEIGHT, elevationIndex: i }));
-    elevation = (f.elevation ?? elevation) + HEIGHT + SLAB;
+    const level = `level${i}`, tall = f.ceiling || HEIGHT;
+    levels.push(tag("level", { id: level, name: f.name, elevation: f.elevation ?? elevation, floorThickness: SLAB, height: tall, elevationIndex: i }, f.ceilingUnder ? property("presenceMapCeilingUnder", f.ceilingUnder) : ""));
+    elevation = (f.elevation ?? elevation) + tall + SLAB;
     const items = [...f.rooms, ...(f.walls || [])];
     for (const d of f.doors) {
       const item = items.find((x) => x.id === d.room), edge = item && sides(item)[d.seg];
@@ -270,10 +275,10 @@ export function writeSh3d(floors, name = "Home") {
       return here.length === 2 ? here.find((e) => e.w !== w)?.w.id : undefined;
     };
     for (const w of lines) {
-      walls.push(tag("wall", { id: w.id, level, wallAtStart: mate(w, 0), wallAtEnd: mate(w, 1), xStart: w.points[0][0], yStart: w.points[0][1], xEnd: w.points[1][0], yEnd: w.points[1][1], height: HEIGHT, thickness: THICK, pattern: "hatchUp" }));
+      walls.push(tag("wall", { id: w.id, level, wallAtStart: mate(w, 0), wallAtEnd: mate(w, 1), xStart: w.points[0][0], yStart: w.points[0][1], xEnd: w.points[1][0], yEnd: w.points[1][1], height: tall, thickness: THICK, pattern: "hatchUp" }));
     }
     for (const r of f.rooms) {
-      rooms.push(tag("room", { id: `room${ids++}`, level, name: r.name, areaVisible: "true", nameYOffset: -10, areaYOffset: 15 }, r.points.map((p) => tag("point", { x: p[0], y: p[1] })).join("")));
+      rooms.push(tag("room", { id: `room${ids++}`, level, name: r.name, areaVisible: "true", nameYOffset: -10, areaYOffset: 15 }, (r.ceiling ? property("presenceMapCeiling", r.ceiling) : "") + r.points.map((p) => tag("point", { x: p[0], y: p[1] })).join("")));
     }
   });
   const xml = `<?xml version='1.0'?>\n${tag("home", { version: "7000", name, camera: "topCamera", selectedLevel: "level0", wallHeight: HEIGHT }, `\n${levels.join("")}${things.join("")}${walls.join("")}${rooms.join("")}`)}`;

@@ -6,6 +6,8 @@ One map of the whole house in the Home Assistant sidebar, with every presence se
 - Import a floorplan from Sweet Home 3D (`.sh3d`), adjust it, and export it again for 3D floorplan tools that read that format.
 - Drag a wall and the rooms that share it follow.
 - Place any sensor. It snaps to walls and corners, and its view stops at walls and passes through doors.
+- Views are drawn as cones in 3D: set a wall sensor's height and tilt it up or down, or put it on the ceiling. A dashed line shows where the cone meets the floor.
+- Ceiling heights can be set per floor, for the part under another floor, and per room.
 - Watch tracked people move. Rooms and zones light up while someone is in them.
 - Zones stored on an Everything Presence Pro or Lite, or on an FP400, are drawn where they really are.
 
