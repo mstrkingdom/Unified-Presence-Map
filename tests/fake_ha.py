@@ -31,7 +31,8 @@ DEVICES = [
     device("ecobee", "Main Floor", "ecobee", "ecobee3", "kitchen", [("ecobee", "c")]),
     # The same sensors again through other integrations, and software with matching names: none of these is a sensor
     device("pro_router", "everything-presence-pro-aaaaaa", "Espressif", None, None, macs=[("mac", "02:00:00:00:00:0a")]),
-    device("pro_bluetooth", "Everything Presence Pro aaaaaa", "Espressif", None, None, macs=[("bluetooth", "02:00:00:00:00:0A")]),
+    device("pro_bluetooth", "Everything Presence Pro aaaaaa (02:00:00:00:00:0C)", "Espressif Inc. (esphome)", "esp32dev", None, via="pro", macs=[("bluetooth", "02:00:00:00:00:0C")]),
+    device("old_bluetooth", "Everything Presence Pro bbbbbb (02:00:00:00:00:0D)", "Espressif Inc. (esphome)", "esp32dev", None, via="old", macs=[("bluetooth", "02:00:00:00:00:0D")]),
     device("old_router", "everything-presence-pro-bbbbbb", "Espressif", None, None, macs=[("mac", "02:00:00:00:00:0b")]),
     device("leftover", "Everything Presence Pro", "EverythingSmartTechnology", "Everything Presence Pro", None, [("other", "x")]),
     device("configurator", "Everything Presence Zone Configurator", "EverythingSmartHome", "Home Assistant App", None, [("hassio", "zones")], entry_type="service"),

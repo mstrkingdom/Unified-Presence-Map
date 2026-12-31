@@ -31,7 +31,7 @@ def test_finds_each_sensor_once():
 def test_other_entries_of_a_sensor_lend_to_it():
     specs, _ = found(FakeHome())
     assert set(specs["pro"]["aliases"]) == {"pro_router", "pro_bluetooth"} and specs["radar"]["aliases"] == ["fp400"]
-    assert specs["radar"]["name"] == "Aqara Spatial Multi-Sensor FP400" and specs["old"]["aliases"] == ["old_router"]
+    assert specs["radar"]["name"] == "Aqara Spatial Multi-Sensor FP400" and set(specs["old"]["aliases"]) == {"old_router", "old_bluetooth"}
 
 
 def test_a_sensor_split_into_parts_is_one_sensor():

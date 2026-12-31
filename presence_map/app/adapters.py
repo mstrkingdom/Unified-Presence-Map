@@ -169,7 +169,9 @@ def group_devices(devices: list[dict]) -> list[list[dict]]:
         part_of = device.get("parent_device_id")
         if part_of in by_id and classify(by_id[part_of]):
             leader[find(device["id"])] = find(part_of)
-        if is_radar(device) and device.get("via_device_id") in by_id:
+        # or the Bluetooth radio of an ESPHome sensor, whose address is a little different from the sensor's own
+        radio = not device.get("identifiers") and {c[0] for c in device.get("connections") or []} == {"bluetooth"}
+        if (is_radar(device) or radio) and device.get("via_device_id") in by_id:
             leader[find(device["id"])] = find(device["via_device_id"])
     groups: dict[str, list[dict]] = {}
     for device in devices:
