@@ -2,7 +2,7 @@
 
 One map of the whole house in the Home Assistant sidebar, with every presence sensor on it.
 
-- Draw floors, rooms, doors, furniture and zones.
+- Draw floors, rooms, doors, furniture and zones. Tick "Built in" for things like a fireplace.
 - Import a floorplan from Sweet Home 3D (`.sh3d`), adjust it, and export it again for 3D floorplan tools that read that format.
 - Drag a wall and the rooms that share it follow.
 - Place any sensor. It snaps to walls and corners, and its view stops at walls and passes through doors.

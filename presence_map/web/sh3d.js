@@ -109,7 +109,7 @@ export function floorsOf(home, uid) {
       return [{ id: uid(), room: wall.room.id, seg: wall.seg, t: wall.t, width: Math.max(20, num(el, "width", 80)), kind }];
     });
     const furniture = on("pieceOfFurniture", level).filter((el) => num(el, "elevation") < 150 && num(el, "width") >= 15 && num(el, "depth") >= 15 && el.getAttribute("visible") !== "false")
-      .map((el) => ({ id: uid(), name: (el.getAttribute("name") || "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), w: num(el, "width"), d: num(el, "depth"), turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360 }));
+      .map((el) => ({ id: uid(), name: (el.getAttribute("name") || "Furniture").slice(0, 60), x: num(el, "x"), y: num(el, "y"), w: num(el, "width"), d: num(el, "depth"), turn: ((num(el, "angle") * 180) / Math.PI + 360) % 360, ...(el.getAttribute("movable") === "false" ? { fixed: true } : {}) }));
     return { name: level.name, elevation: level.elevation, rooms, walls, doors, furniture };
   }).filter((f) => f.rooms.length || f.walls.length || f.furniture.length);
 }
@@ -232,7 +232,7 @@ export function writeSh3d(floors, name = "Home") {
       }));
     }
     for (const x of f.furniture) {
-      things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "true", x: x.x, y: x.y, angle: ((x.turn || 0) * Math.PI) / 180, width: x.w, depth: x.d, height: x.h || 75, model: "box" }));
+      things.push(tag("pieceOfFurniture", { id: `piece${ids++}`, name: x.name, level, nameVisible: "true", x: x.x, y: x.y, angle: ((x.turn || 0) * Math.PI) / 180, width: x.w, depth: x.d, height: x.h || 75, movable: x.fixed ? "false" : undefined, model: "box" }));
     }
     const lines = joinWalls(items).map((points) => ({ id: `wall${ids++}`, points }));
     const ends = lines.flatMap((w) => [{ w, end: 0 }, { w, end: 1 }]);

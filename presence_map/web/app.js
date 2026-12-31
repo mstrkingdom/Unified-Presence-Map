@@ -213,14 +213,23 @@ function renderMap() {
   svg.classList.toggle("drawing", edit && S.tool !== "select");
   place();
   drawGrid();
+  // A long name on a narrow, tall piece reads better along it
+  const upright = (x) => {
+    const [across, down] = Math.abs(Math.sin(G.rad(x.turn || 0))) > 0.7 ? [x.d, x.w] : [x.w, x.d];
+    return down > across && x.name.length * 6 > across * S.view.scale;
+  };
   const isSelected = (kind, id) => S.selected?.kind === kind && S.selected.id === id;
   const mark = (kind, id) => `${edit ? " movable" : ""}${isSelected(kind, id) ? " selected" : ""}`;
 
   layers.rooms.replaceChildren(...f.rooms.map((r) =>
     s("polygon", { points: path(r.points), class: `room${mark("rooms", r.id)}`, "data-kind": "rooms", "data-id": r.id })));
-  layers.furniture.replaceChildren(...f.furniture.map((x) => s("g", { transform: `translate(${x.x} ${x.y}) rotate(${x.turn || 0})` },
-    s("rect", { x: -x.w / 2, y: -x.d / 2, width: x.w, height: x.d, rx: 5, class: `furniture${mark("furniture", x.id)}`, "stroke-width": px(1), "data-kind": "furniture", "data-id": x.id }),
-    text(x.name, [0, 0], 11, "name sub", -(x.turn || 0)))));
+  layers.furniture.replaceChildren(...f.furniture.map((x) => {
+    // Built-in pieces are drawn like the walls; the line stays inside, so the size is right
+    const line = x.fixed ? Math.min(Math.max(5, px(1.5)), x.w / 3, x.d / 3) : 0;
+    return s("g", { transform: `translate(${x.x} ${x.y}) rotate(${x.turn || 0})` },
+      s("rect", { x: (line - x.w) / 2, y: (line - x.d) / 2, width: x.w - line, height: x.d - line, rx: x.fixed ? 0 : 5, class: `${x.fixed ? "fixture" : "furniture"}${x.fixed ? mark("furniture", x.id).replace(" movable", "") : mark("furniture", x.id)}`, "stroke-width": line || px(1), "data-kind": "furniture", "data-id": x.id }),
+      text(x.name, [0, 0], 11, "name sub", -(x.turn || 0) - (upright(x) ? 90 : 0)));
+  }));
   layers.zones.replaceChildren(...f.zones.map((z) =>
     s("polygon", { points: path(z.points), class: `zone${mark("zones", z.id)}`, "data-kind": "zones", "data-id": z.id })));
 
@@ -316,7 +325,7 @@ function drawHandles() {
       const [x, y] = [it.x + Math.cos(G.rad(it.heading)) * px(52), it.y + Math.sin(G.rad(it.heading)) * px(52)];
       nodes.push(s("line", { x1: it.x, y1: it.y, x2: x, y2: y, stroke: "var(--accent)", "stroke-width": px(1.5), "pointer-events": "none" }));
       nodes.push(s("circle", { cx: x, cy: y, r: px(8), class: "handle", "stroke-width": px(2), "data-handle": "turn" }));
-    } else if (kind === "furniture") {
+    } else if (kind === "furniture" && !it.fixed) {
       const turn = G.rad(it.turn || 0), c = Math.cos(turn), n = Math.sin(turn);
       const at = [it.x + (it.w / 2) * c - (it.d / 2) * n, it.y + (it.w / 2) * n + (it.d / 2) * c];
       nodes.push(s("circle", { cx: at[0], cy: at[1], r: px(7), class: "handle", "stroke-width": px(2), "data-handle": "size" }));
@@ -570,6 +579,7 @@ function removeButton() {
 
 function removeSelected() {
   const { kind, id } = S.selected;
+  if (item()?.fixed) return;
   change(() => {
     floor()[kind] = floor()[kind].filter((x) => x.id !== id);
     if (kind === "rooms" || kind === "walls") floor().doors = floor().doors.filter((d) => d.room !== id);
@@ -621,12 +631,14 @@ function renderInspector() {
     fields.push(h("label", {}, h("span", {}, "Kind"), h("select", { onchange: (e) => change(() => { it.kind = e.target.value; }) },
       ...[["door", "Door"], ["opening", "Opening"], ["window", "Window"]].map(([v, t]) => h("option", { value: v, selected: (it.kind || "door") === v }, t)))));
     fields.push(lengthField("Width", it.width, (cm) => { it.width = cm; }));
+  } else if (it.fixed) {
+    fields.push(nameField(it), check("Built in", true, (v) => { it.fixed = v; }), h("p", { className: "muted" }, "Part of the house, so it can't be moved or deleted by accident. Untick to change it."));
   } else {
-    fields.push(nameField(it), h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
+    fields.push(check("Built in", false, (v) => { it.fixed = v; }), nameField(it), h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
       angleField("Turn", it.turn || 0, (v) => { it.turn = v; }));
   }
-  const title = { rooms: "Room", zones: "Zone", walls: "Wall", doors: { window: "Window", opening: "Opening" }[it.kind] || "Door", furniture: "Furniture" }[kind];
-  panel.replaceChildren(h("h2", {}, title), ...fields, h("div", { className: "actions" }, close, removeButton()));
+  const title = { rooms: "Room", zones: "Zone", walls: "Wall", doors: { window: "Window", opening: "Opening" }[it.kind] || "Door", furniture: it.fixed ? "Built in" : "Furniture" }[kind];
+  panel.replaceChildren(h("h2", {}, title), ...fields, h("div", { className: "actions" }, close, !it.fixed && removeButton()));
 }
 
 async function trackLive(id, button) {
@@ -744,7 +756,7 @@ svg.addEventListener("pointerdown", (e) => {
     drag = { ...start, type: hit.handle, index: Number(hit.index), original: JSON.parse(JSON.stringify(item())) };
   } else if (hit.kind) {
     S.selected = { kind: hit.kind, id: hit.id };
-    drag = { ...start, type: "move", original: JSON.parse(JSON.stringify(item())) };
+    drag = item()?.fixed ? { ...start, type: "pan", pick: S.selected } : { ...start, type: "move", original: JSON.parse(JSON.stringify(item())) };
     render();
   } else {
     drag = { ...start, type: "pan", pick: null };
