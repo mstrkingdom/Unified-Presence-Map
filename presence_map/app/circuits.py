@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -16,6 +17,7 @@ from .ha import HomeAssistant
 
 LOG = logging.getLogger("presence_map.circuits")
 EMPTY = {"revision": 0, "meter": {"circuits": [], "mains": []}, "points": [], "results": {}}
+USE_DAYS, IN_USE = 90, 30  # how far back to look at a breaker's use, and the watts that count as something being on
 MOST = 100  # sensors to follow at once; a full panel with both mains is well under this
 
 
@@ -44,6 +46,16 @@ def suggest(sensors: list[dict], prefs: dict) -> dict:
     kept = [v for k, v in found.items() if not any(o != k and short(o) in short(k) for o in found)]
     pick = lambda main: [{"name": v["name"], "entities": v["entities"]} for v in kept if v["main"] is main]  # noqa: E731
     return {"circuits": pick(False), "mains": pick(True)}
+
+
+def summarise(rows: list[dict]) -> dict | None:
+    """The average and highest watts over some days, and on how many of them anything was on."""
+    days = [r for r in rows if isinstance(r.get("mean"), (int, float)) and isinstance(r.get("max"), (int, float))]
+    if not days:
+        return None
+    start = days[0]["start"]
+    return {"days": len(days), "since": start if isinstance(start, str) else start / 1000, "mean": round(sum(r["mean"] for r in days) / len(days), 1),
+            "max": round(max(r["max"] for r in days), 1), "used": sum(r["max"] >= IN_USE for r in days)}
 
 
 def check(data: object) -> dict:
@@ -80,11 +92,14 @@ class Circuits:
         self._stream: tuple | None = None  # the connection, its subscription and what it follows
         self._wake = asyncio.Event()
         self._outbox: dict[str, float | None] = {}
+        self._use: tuple[float, list[str], dict] | None = None
+        self._use_lock = asyncio.Lock()
 
     def routes(self, app: web.Application) -> None:
         app.router.add_get("/api/circuits", self.get)
         app.router.add_put("/api/circuits", self.put)
         app.router.add_get("/api/circuits/names", self.names)
+        app.router.add_get("/api/circuits/use", self.use)
         app.router.add_get("/ws/circuits", self.socket)
         app.cleanup_ctx.append(self.background)
 
@@ -118,6 +133,35 @@ class Circuits:
         except (ConnectionError, RuntimeError, asyncio.TimeoutError):
             prefs = None  # no Energy dashboard; the sensors' own names will do
         return web.json_response(suggest(self.ha.power, prefs or {}))
+
+    async def use(self, _request: web.Request) -> web.Response:
+        """How much each breaker used lately, from Home Assistant's daily statistics. One sensor at a time, and it stops when that goes slowly."""
+        known = {s["id"] for s in self.ha.power}
+        ids = sorted({e for c in self.data["meter"]["circuits"] for e in c["entities"]} & known)[:MOST]
+        async with self._use_lock:  # two screens asking together get one round of questions
+            if self._use and time.monotonic() - self._use[0] < 600 and self._use[1] == ids:
+                return web.json_response(self._use[2])
+            end = datetime.now(timezone.utc)
+            start = end - timedelta(days=USE_DAYS)
+            found: dict[str, dict] = {}
+            complete = True
+            for entity_id in ids:
+                asked = time.monotonic()
+                try:
+                    rows = await asyncio.wait_for(self.ha.command(
+                        "recorder/statistics_during_period", start_time=start.isoformat(), end_time=end.isoformat(),
+                        statistic_ids=[entity_id], period="day", types=["mean", "max"], units={"power": "W"}), 10)
+                except (ConnectionError, RuntimeError, asyncio.TimeoutError) as err:
+                    LOG.warning("Stopped reading how much the breakers use: %s", err or type(err).__name__)
+                    complete = False
+                    break
+                if summary := summarise((rows or {}).get(entity_id) or []):
+                    found[entity_id] = summary
+                await asyncio.sleep(max(0.3, time.monotonic() - asked))
+            answer = {"use": found, "complete": complete}
+            if complete:
+                self._use = (time.monotonic(), ids, answer)
+        return web.json_response(answer)
 
     # --- live readings, only while a page asks for them ---
 

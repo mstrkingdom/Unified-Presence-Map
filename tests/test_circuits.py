@@ -5,7 +5,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from test_presence_map import until
 
 from app.adapters import power_sensors
-from app.circuits import check, suggest
+from app.circuits import check, suggest, summarise
 from app.server import App
 from fake_ha import DEVICES, PREFS, FakeHome
 
@@ -20,6 +20,10 @@ def test_names_come_from_the_energy_dashboard():
     assert [c["name"] for c in found["circuits"]] == ["Microwave", "Kitchen lights", "Oven", "Furnace", "Unlabeled"], "not the helper for the oven's other phase"
     assert found["circuits"][0]["entities"] == ["sensor.meter_channel_2_power"]
     assert suggest([], {}) == {"circuits": [], "mains": []}
+
+
+def test_no_statistics_is_no_answer():
+    assert summarise([]) is None and summarise([{"start": 1, "mean": None, "max": None}]) is None
 
 
 def test_channel_1_is_not_channel_10():
@@ -62,6 +66,12 @@ def test_list_and_readings_end_to_end(tmp_path):
                     await socket.close()
                 await until(live, lambda m: m.get("w", {}).get("sensor.meter_channel_2_power") == 7)
                 assert len(follows()) == 1, "one subscription after a reconnect"
+
+                used = await (await client.get("/api/circuits/use")).json()
+                assert used["complete"] and used["use"]["sensor.meter_channel_6_power"] == {"days": 30, "since": 1.79e9, "mean": 204, "max": 408, "used": 30}
+                assert used["use"]["sensor.meter_channel_2_power"]["used"] == 0
+                await client.get("/api/circuits/use")
+                assert len(home.asked) == 5 and all(len(a) == 1 for a in home.asked), "one sensor at a time, and not again right away"
 
                 await live.close()
                 for _ in range(40):

@@ -59,6 +59,7 @@ PREFS = {"energy_sources": [{"type": "grid", "flow_from": [{"stat_energy_from": 
 class FakeHome:
     def __init__(self):
         self.entities, self.states, self.sockets, self.calls = [], {}, {}, []
+        self.asked = []
         self.build()
 
     def add(self, dev, entity_id, state=None, platform="esphome", unique=None, name=None, off=False, **attributes):
@@ -150,6 +151,10 @@ class FakeHome:
             elif kind == "call_service":
                 self.calls.append((msg["domain"], msg["service"], msg["target"]["entity_id"]))
                 await self.set(msg["target"]["entity_id"], "on" if msg["service"] == "turn_on" else "off")
+            elif kind == "recorder/statistics_during_period":
+                self.asked.append(msg["statistic_ids"])
+                w = float(self.states[msg["statistic_ids"][0]]["state"])
+                result = {msg["statistic_ids"][0]: [{"start": 1.79e12 + d * 864e5, "mean": w / 2, "max": w} for d in range(30)]}
             elif kind == "energy/get_prefs":
                 result = PREFS
             elif kind == "unsubscribe_events":

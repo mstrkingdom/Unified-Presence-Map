@@ -50,6 +50,10 @@ whose load jumps is offered to save. If only a main jumps, the outlet is on a br
 Lights use too little for that: switch them on and off twice in step with the page, or switch a breaker off and tick what went dark.
 The map colours each outlet by breaker, and the list can be downloaded as a spreadsheet (CSV).
 
+The Panel page draws the panel space by space, with each breaker's size, double and tandem breakers, what is written next to it and
+what was found on it. It can be saved, loaded and printed as a directory. It can also read up to 90 days of daily figures from Home
+Assistant, one breaker at a time, to show which breakers were hardly used. That is a list to look into, not breakers to combine.
+
 It follows the chosen sensors only while Circuits mode is open. Results are kept in the app's own data by each outlet's code,
 so they survive importing a new floorplan. Without a monitor for each breaker, only the last method works.
 
