@@ -223,12 +223,15 @@ function renderMap() {
 
   layers.rooms.replaceChildren(...f.rooms.map((r) =>
     s("polygon", { points: path(r.points), class: `room${mark("rooms", r.id)}`, "data-kind": "rooms", "data-id": r.id })));
-  layers.furniture.replaceChildren(...f.furniture.map((x) => {
+  layers.furniture.replaceChildren(...f.furniture.map((piece) => {
+    const x = piece.fixed ? G.flush(piece, built(f)) : piece;
     // Built-in pieces are drawn like the walls; the line stays inside, so the size is right
     const line = x.fixed ? Math.min(Math.max(5, px(1.5)), x.w / 3, x.d / 3) : 0;
+    const look = { class: `${x.fixed ? "fixture" : "furniture"}${x.fixed ? mark("furniture", x.id).replace(" movable", "") : mark("furniture", x.id)}`, "stroke-width": line || px(1), "data-kind": "furniture", "data-id": x.id };
     return s("g", { transform: `translate(${x.x} ${x.y}) rotate(${x.turn || 0})` },
-      s("rect", { x: (line - x.w) / 2, y: (line - x.d) / 2, width: x.w - line, height: x.d - line, rx: x.fixed ? 0 : 5, class: `${x.fixed ? "fixture" : "furniture"}${x.fixed ? mark("furniture", x.id).replace(" movable", "") : mark("furniture", x.id)}`, "stroke-width": line || px(1), "data-kind": "furniture", "data-id": x.id }),
-      text(x.name, [0, 0], 11, "name sub", -(x.turn || 0) - (upright(x) ? 90 : 0)));
+      x.shape ? s("polygon", { points: path(G.outline({ ...x, w: x.w - line, d: x.d - line })), "stroke-linejoin": "round", ...look })
+        : s("rect", { x: (line - x.w) / 2, y: (line - x.d) / 2, width: x.w - line, height: x.d - line, rx: x.fixed ? 0 : 5, ...look }),
+      text(x.name, x.shape === "corner" ? [(Math.min(x.arm || 66, x.w) - x.w) / 2, 0] : [0, 0], 11, "name sub", -(x.turn || 0) - (upright(x) ? 90 : 0)));
   }));
   layers.zones.replaceChildren(...f.zones.map((z) =>
     s("polygon", { points: path(z.points), class: `zone${mark("zones", z.id)}`, "data-kind": "zones", "data-id": z.id })));
@@ -634,11 +637,15 @@ function renderInspector() {
   } else if (it.fixed) {
     fields.push(nameField(it), check("Built in", true, (v) => { it.fixed = v; }), h("p", { className: "muted" }, "Part of the house, so it can't be moved or deleted by accident. Untick to change it."));
   } else {
-    fields.push(check("Built in", false, (v) => { it.fixed = v; }), nameField(it), h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
+    fields.push(check("Built in", false, (v) => { it.fixed = v; }), nameField(it),
+      h("label", {}, h("span", {}, "Shape"), h("select", { onchange: (e) => change(() => { it.shape = e.target.value || undefined; }) },
+        ...[["", "Rectangle"], ...Object.entries(G.SHAPES)].map(([v, t]) => h("option", { value: v, selected: (it.shape || "") === v }, t)))),
+      it.shape === "corner" && lengthField("Counter depth", it.arm || 66, (cm) => { it.arm = cm; }),
+      h("div", { className: "pair" }, lengthField("Width", it.w, (cm) => { it.w = cm; }), lengthField("Depth", it.d, (cm) => { it.d = cm; })),
       angleField("Turn", it.turn || 0, (v) => { it.turn = v; }));
   }
   const title = { rooms: "Room", zones: "Zone", walls: "Wall", doors: { window: "Window", opening: "Opening" }[it.kind] || "Door", furniture: it.fixed ? "Built in" : "Furniture" }[kind];
-  panel.replaceChildren(h("h2", {}, title), ...fields, h("div", { className: "actions" }, close, !it.fixed && removeButton()));
+  fill(panel, h("h2", {}, title), ...fields, h("div", { className: "actions" }, close, !it.fixed && removeButton()));
 }
 
 async function trackLive(id, button) {

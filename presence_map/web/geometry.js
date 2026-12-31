@@ -231,3 +231,54 @@ export function bounds(points) {
   const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
   return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
 }
+
+/** Shapes furniture can have, besides a rectangle. */
+export const SHAPES = { round: "Round or oval", capsule: "Capsule", half: "Rounded front", quarter: "Quarter circle", corner: "Corner counter", clipped: "Clipped front corners" };
+
+/**
+ * Outline of a piece around its own middle, its back at the top. Curves become short straight sides.
+ * A corner counter runs along the back and the left; `arm` is how deep it is.
+ */
+export function outline({ shape, w, d, arm = 66 }) {
+  const arc = (x, y, rx, ry, from, to) => {
+    const steps = Math.max(4, Math.round(Math.abs(to - from) / 7.5));
+    return Array.from({ length: steps + 1 }, (_, i) => { const a = rad(from + ((to - from) * i) / steps); return [x + rx * Math.cos(a), y + ry * Math.sin(a)]; });
+  };
+  let points = [[0, 0], [w, 0], [w, d], [0, d]];
+  if (shape === "round") points = arc(w / 2, d / 2, w / 2, d / 2, 0, 352.5);
+  else if (shape === "capsule") {
+    const k = Math.min(w, d) / 2;
+    points = w >= d ? [...arc(w - k, k, k, k, -90, 90), ...arc(k, k, k, k, 90, 270)] : [...arc(k, k, k, k, 180, 360), ...arc(k, d - k, k, k, 0, 180)];
+  } else if (shape === "half") {
+    const k = Math.min(d, w / 2);
+    points = [[0, 0], [w, 0], ...arc(w / 2, d - k, w / 2, k, 0, 180)];
+  } else if (shape === "quarter") points = [[0, 0], ...arc(0, 0, w, d, 0, 90)];
+  else if (shape === "corner") {
+    const a = Math.min(arm, w, d), cut = Math.min(w - a, d - a, 28);
+    points = [[0, 0], [w, 0], [w, a], [a + cut, a], [a, a + cut], [a, d], [0, d]];
+  } else if (shape === "clipped") {
+    const cut = Math.min(w, d) / 8;
+    points = [[0, 0], [w, 0], [w, d - cut], [w - cut, d], [cut, d], [0, d - cut]];
+  }
+  return points.filter((p, i) => dist(p, points[(i + 1) % points.length]) > 0.01).map(([x, y]) => [x - w / 2, y - d / 2]);
+}
+
+/** A built-in piece, stretched to the middle of the walls it stands against, so nothing shows in between. */
+export function flush(piece, items, reach = 20) {
+  const turn = rad(piece.turn || 0), across = [Math.cos(turn), Math.sin(turn)], down = [-across[1], across[0]];
+  const grow = (out, half, along, width) => {
+    let best = null;
+    for (const [a, b] of items.flatMap(sides)) {
+      const from = [a[0] - piece.x, a[1] - piece.y], to = [b[0] - piece.x, b[1] - piece.y], dot = (p, q) => p[0] * q[0] + p[1] * q[1];
+      if (Math.abs(dot(from, out) - dot(to, out)) > 1) continue;
+      const gap = dot(from, out) - half, [low, high] = [dot(from, along), dot(to, along)].sort((m, n) => m - n);
+      if (gap < -8 || gap > reach || Math.min(high, width) - Math.max(low, -width) < width) continue;
+      if (best === null || Math.abs(gap) < Math.abs(best)) best = gap;
+    }
+    return best || 0;
+  };
+  const { w, d } = piece, back = (v) => v.map((n) => -n);
+  const right = grow(across, w / 2, down, d / 2), left = grow(back(across), w / 2, down, d / 2), front = grow(down, d / 2, across, w / 2), rear = grow(back(down), d / 2, across, w / 2);
+  const dx = (right - left) / 2, dy = (front - rear) / 2;
+  return { ...piece, w: w + right + left, d: d + front + rear, x: piece.x + across[0] * dx + down[0] * dy, y: piece.y + across[1] * dx + down[1] * dy };
+}

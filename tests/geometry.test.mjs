@@ -72,3 +72,23 @@ test("lengths read the way people write them", () => {
   assert.equal(format(381, true), "12′ 6″");
   assert.equal(format(320, false), "3.20 m");
 });
+
+test("a shaped piece fills its width and depth", () => {
+  const size = { w: 200, d: 100 }, share = (shape, more) => G.area(G.outline({ ...size, shape, ...more })) / 20000;
+  for (const shape of Object.keys(G.SHAPES)) {
+    const box = G.bounds(G.outline({ ...size, shape }));
+    near([box.x, box.y, box.w, box.h], [-100, -50, 200, 100], 0.5);
+  }
+  near([share("round"), share("capsule"), share("quarter")], [Math.PI / 4, (10000 + 2500 * Math.PI) / 20000, Math.PI / 4], 0.01);
+  near([share("corner", { arm: 60 })], [(200 * 60 + 60 * 40 + (28 * 28) / 2) / 20000], 0.001);
+});
+
+test("a built-in piece reaches the wall it stands against, on either side of it", () => {
+  const rooms = [room("a", 0, 0, 400, 300)];
+  const inside = G.flush({ x: 370, y: 150, w: 46, d: 160 }, rooms), outside = G.flush({ x: 436, y: 150, w: 60, d: 120 }, rooms);
+  near([inside.x + inside.w / 2, inside.x - inside.w / 2, inside.d], [400, 347, 160]);
+  near([outside.x - outside.w / 2, outside.x + outside.w / 2], [400, 466]);
+  const turned = G.flush({ x: 370, y: 150, w: 160, d: 46, turn: 90 }, rooms);
+  near([turned.x + turned.d / 2, turned.w], [400, 160]);
+  near([G.flush({ x: 200, y: 150, w: 50, d: 50 }, rooms).w], [50]);
+});
